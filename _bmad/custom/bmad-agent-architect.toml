@@ -1,0 +1,12 @@
+# Team override for Winston (architect): OpenSearch skill awareness + a review menu item.
+[agent]
+persistent_facts = [
+  "file:{project-root}/docs/opensearch-skill-policy.md",
+]
+
+[[agent.menu]]
+code = "OS"
+description = "OpenSearch design review with the AWS amazon-opensearch-service skill"
+prompt = """
+Load the `amazon-opensearch-service` skill (Search and Operations capabilities). Review infra/opensearch/ (index-mapping.json, hybrid-search-pipeline.json, README.md) and src/itops_agent/retrieval/search.py against its guidance and against docs/opensearch-skill-policy.md. Ask the user for the target OpenSearch version and deployment type (managed domain or Serverless) if not known. Report: what matches best practice, what to change (with trade-offs), and any version-specific options such as native RRF. Make no infrastructure changes; propose edits as diffs for approval.
+"""

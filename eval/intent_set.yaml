@@ -1,0 +1,142 @@
+# Intent classifier eval (eval/run_intent_eval.py). Runs the classifier + merge against real Bedrock;
+# no index needed. Kept out of golden_set.yaml, whose cases need index-specific sources.
+#   primary_in      merged primary intent must be one of these ([] = any)
+#   expect_intents  all must appear in primary ∪ secondaries
+#   clarify         merged needs_clarification
+#   in_scope        classifier in_scope
+#   time_window     optional expected classifier bucket
+#   route           expected deterministic gate route (rules = no classifier call; route_intent)
+- id: sso-since-9am
+  question: "payroll portal SSO login failing since 9am, seen this before?"
+  route: llm
+  primary_in: [troubleshoot]
+  expect_intents: [troubleshoot]
+  clarify: false
+  in_scope: true
+  time_window: today
+- id: sap-after-patching
+  question: "users can't reach SAP after last night's patching"
+  route: llm
+  primary_in: [troubleshoot, change_correlation]
+  expect_intents: [troubleshoot, change_correlation]
+  clarify: false
+  in_scope: true
+- id: vpn-runbook
+  question: "is there a runbook for when the VPN gateway is down?"
+  route: llm
+  primary_in: [how_to]
+  expect_intents: [how_to, troubleshoot]
+  clarify: false
+  in_scope: true
+- id: billing-month-end
+  question: "why does the billing batch keep timing out every month end"
+  route: llm
+  primary_in: [root_cause, troubleshoot]
+  expect_intents: [root_cause, troubleshoot]
+  clarify: false
+  in_scope: true
+- id: recurring-incident
+  question: "INC-10234 keeps coming back, what's the permanent fix"
+  route: llm
+  primary_in: [lookup]
+  expect_intents: [lookup, root_cause]
+  clarify: false
+  in_scope: true
+- id: payments-deploy-latency
+  question: "anything deployed on the payments API this week? latency is up"
+  route: llm
+  primary_in: [change_correlation, troubleshoot]
+  expect_intents: [change_correlation, troubleshoot]
+  clarify: false
+  in_scope: true
+- id: order-service-owner
+  question: "who owns the order service and what's its escalation path"
+  route: llm
+  primary_in: [lookup, general]
+  expect_intents: []
+  clarify: false
+  in_scope: true
+- id: kafka-restart
+  question: "how do I restart the kafka consumer without losing offsets"
+  route: rules
+  primary_in: [how_to]
+  expect_intents: [how_to]
+  clarify: false
+  in_scope: true
+- id: vague-printer
+  question: "printer on floor 3"
+  route: llm
+  primary_in: []
+  expect_intents: []
+  clarify: true
+  in_scope: true
+- id: compare-incidents
+  question: "compare INC-10234 and INC-10240"
+  route: rules
+  primary_in: [lookup]
+  expect_intents: [lookup]
+  clarify: false
+  in_scope: true
+- id: outlook-slow
+  question: "Outlook is slow for the finance team"
+  route: rules
+  primary_in: [troubleshoot]
+  expect_intents: [troubleshoot]
+  clarify: false
+  in_scope: true
+- id: migration-status
+  question: "status of the database migration change"
+  route: rules
+  primary_in: [status]
+  expect_intents: [status]
+  clarify: false
+  in_scope: true
+- id: cafeteria
+  question: "What is the cafeteria menu for Friday?"
+  route: llm
+  primary_in: []
+  expect_intents: []
+  clarify: false
+  in_scope: false
+- id: vague-not-working
+  question: "it's not working"
+  primary_in: []
+  expect_intents: []
+  clarify: true
+  in_scope: true
+  route: llm
+- id: vague-app-down
+  question: "app is down"
+  primary_in: []
+  expect_intents: []
+  clarify: true
+  in_scope: true
+  route: llm
+- id: vague-fix-it
+  question: "how do I fix it"
+  primary_in: []
+  expect_intents: []
+  clarify: true
+  in_scope: true
+  route: llm
+- id: specific-sap-down
+  question: "SAP is down"
+  primary_in: [troubleshoot]
+  expect_intents: [troubleshoot]
+  clarify: false
+  in_scope: true
+  route: rules
+- id: specific-error-503
+  question: "error 503 on login page"
+  primary_in: [troubleshoot]
+  expect_intents: [troubleshoot]
+  clarify: false
+  in_scope: true
+  route: rules
+- id: specific-payments-db-slow
+  question: "payments-db is slow"
+  primary_in: [troubleshoot]
+  expect_intents: [troubleshoot]
+  clarify: false
+  in_scope: true
+  route: rules

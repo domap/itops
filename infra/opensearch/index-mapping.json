@@ -1,0 +1,152 @@
+{
+  "settings": {
+    "index": {
+      "knn": true,
+      "number_of_shards": 2,
+      "number_of_replicas": 1
+    },
+    "analysis": {
+      "analyzer": {
+        "itops_text": {
+          "type": "custom",
+          "tokenizer": "standard",
+          "filter": [
+            "lowercase",
+            "asciifolding",
+            "itops_synonyms",
+            "english_stemmer"
+          ]
+        }
+      },
+      "filter": {
+        "english_stemmer": {
+          "type": "stemmer",
+          "language": "light_english"
+        },
+        "itops_synonyms": {
+          "type": "synonym_graph",
+          "lenient": true,
+          "synonyms": [
+            "db, database",
+            "k8s, kubernetes",
+            "oom, out of memory",
+            "cr, change request, rfc",
+            "sop, runbook, playbook, procedure",
+            "rca, root cause analysis",
+            "lb, load balancer, elb, alb",
+            "cert, certificate, ssl, tls"
+          ]
+        }
+      }
+    }
+  },
+  "mappings": {
+    "dynamic": "strict",
+    "properties": {
+      "chunk_id": {
+        "type": "keyword"
+      },
+      "parent_id": {
+        "type": "keyword"
+      },
+      "chunk_index": {
+        "type": "integer"
+      },
+      "source_system": {
+        "type": "keyword"
+      },
+      "doc_type": {
+        "type": "keyword"
+      },
+      "record_id": {
+        "type": "keyword"
+      },
+      "record_number": {
+        "type": "keyword"
+      },
+      "title": {
+        "type": "text",
+        "analyzer": "itops_text",
+        "fields": {
+          "raw": {
+            "type": "keyword",
+            "ignore_above": 512
+          }
+        }
+      },
+      "body": {
+        "type": "text",
+        "analyzer": "itops_text"
+      },
+      "summary": {
+        "type": "text",
+        "analyzer": "itops_text"
+      },
+      "breadcrumb": {
+        "type": "text",
+        "analyzer": "itops_text"
+      },
+      "url": {
+        "type": "keyword",
+        "index": false
+      },
+      "status": {
+        "type": "keyword"
+      },
+      "priority": {
+        "type": "keyword"
+      },
+      "service": {
+        "type": "text",
+        "analyzer": "itops_text",
+        "fields": {
+          "raw": {
+            "type": "keyword",
+            "ignore_above": 256
+          }
+        }
+      },
+      "category": {
+        "type": "text",
+        "analyzer": "itops_text",
+        "fields": {
+          "raw": {
+            "type": "keyword",
+            "ignore_above": 256
+          }
+        }
+      },
+      "owner_team": {
+        "type": "keyword"
+      },
+      "known_error": {
+        "type": "boolean"
+      },
+      "version": {
+        "type": "keyword"
+      },
+      "created_at": {
+        "type": "date"
+      },
+      "updated_at": {
+        "type": "date"
+      },
+      "related_ids": {
+        "type": "keyword"
+      },
+      "embedding": {
+        "type": "knn_vector",
+        "dimension": 1024,
+        "method": {
+          "name": "hnsw",
+          "engine": "faiss",
+          "space_type": "cosinesimil",
+          "parameters": {
+            "m": 16,
+            "ef_construction": 256
+          }
+        }
+      }
+    }
+  }
+}

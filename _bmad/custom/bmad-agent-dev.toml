@@ -1,0 +1,5 @@
+# Team override for Amelia (dev): use the AWS OpenSearch skill for retrieval/infra work.
+[agent]
+persistent_facts = [
+  "file:{project-root}/docs/opensearch-skill-policy.md",
+]

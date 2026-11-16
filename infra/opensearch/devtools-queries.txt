@@ -1,0 +1,201 @@
+# Test queries for itops-knowledge-base-v1 (25 redacted Ivanti incidents).
+# Paste into OpenSearch Dashboards > Dev Tools and run one request at a time.
+# "Expect" lines are worked out from sample-bulk.ndjson.
+
+############################################################
+# A. Basic checks
+############################################################
+
+# A1. Document count. Expect: 25
+GET itops-knowledge-base-v1/_count
+
+# A2. Mapping is the strict itops one (look for "dynamic": "strict" and knn_vector)
+GET itops-knowledge-base-v1/_mapping
+
+# A3. How the analyzer treats text: "CR" should also produce "change", "request", "rfc"
+GET itops-knowledge-base-v1/_analyze
+{
+  "analyzer": "itops_text",
+  "text": "CR#71862 restarted the DB"
+}
+
+############################################################
+# B. Exact lookups (what the agent does for "INC-1710282" or "#1710282")
+############################################################
+
+# B1. By canonical id. Expect: 1 hit, INC-1710282 (the P1)
+GET itops-knowledge-base-v1/_search
+{
+  "query": { "term": { "record_id": "INC-1710282" } }
+}
+
+# B2. By bare number. Expect: same record
+GET itops-knowledge-base-v1/_search
+{
+  "query": { "term": { "record_number": "1710282" } }
+}
+
+############################################################
+# C. Keyword (BM25) search
+############################################################
+
+# C1. Simple search. Expect: the ~9 password-related incidents first, INC-1708052 ("SAP - Password reset") near the top
+GET itops-knowledge-base-v1/_search
+{
+  "_source": ["record_id", "title", "service"],
+  "query": {
+    "multi_match": { "query": "password reset", "fields": ["title^3", "body"] }
+  }
+}
+
+# C2. Same query shape the app uses (field boosts, typo tolerance, phrase bonus).
+#     Expect: iPad incidents INC-1709149, INC-1710815, INC-1708833
+GET itops-knowledge-base-v1/_search
+{
+  "_source": ["record_id", "title", "service", "category"],
+  "query": {
+    "bool": {
+      "should": [
+        { "multi_match": {
+            "query": "ipad not receiving email",
+            "fields": ["record_id^6", "title^3", "service^2.5", "category^2", "summary^2", "breadcrumb^2", "body"],
+            "type": "best_fields", "fuzziness": "AUTO", "prefix_length": 2 } },
+        { "match_phrase": { "body": { "query": "ipad not receiving email", "slop": 3, "boost": 2 } } }
+      ],
+      "minimum_should_match": 1
+    }
+  }
+}
+
+# C3. Typo tolerance. Expect: still finds the password incidents
+GET itops-knowledge-base-v1/_search
+{
+  "_source": ["record_id", "title"],
+  "query": {
+    "multi_match": { "query": "pasword resett", "fields": ["title^3", "body"], "fuzziness": "AUTO" }
+  }
+}
+
+# C4. Synonyms: "change request" should match "CR#71862" (the body never says "change request").
+#     Expect: INC-1707491 at the top. If it returns 0 hits, that is the index-time
+#     synonym_graph problem: synonyms should be applied only at search time.
+GET itops-knowledge-base-v1/_search
+{
+  "_source": ["record_id", "title"],
+  "query": { "match_phrase": { "body": "change request" } }
+}
+
+# C5. With highlighting, to see why a document matched. Expect: INC-1707646, INC-1709246
+GET itops-knowledge-base-v1/_search
+{
+  "_source": ["record_id", "title"],
+  "query": { "match": { "body": "battery back up" } },
+  "highlight": { "fields": { "body": {} } }
+}
+
+############################################################
+# D. Filters (the agent's metadata filters)
+############################################################
+
+# D1. Only P2 incidents. Expect: 7
+GET itops-knowledge-base-v1/_search
+{
+  "size": 25,
+  "_source": ["record_id", "title", "priority"],
+  "query": { "bool": { "filter": [ { "term": { "priority": "2" } } ] } }
+}
+
+# D2. Search + filter: monitoring alerts in Operations. Expect: INC-1709578 (SolarWinds), INC-1708884 (Splunk)
+GET itops-knowledge-base-v1/_search
+{
+  "_source": ["record_id", "title", "service"],
+  "query": {
+    "bool": {
+      "must":   [ { "match": { "body": "alert" } } ],
+      "filter": [ { "term": { "service.raw": "Operations" } } ]
+    }
+  }
+}
+
+# D3. Date range: created in October 2026. Expect: 4 (INC-1711008, -1711206, -1711320, -1711402)
+GET itops-knowledge-base-v1/_search
+{
+  "_source": ["record_id", "title", "created_at"],
+  "query": {
+    "bool": { "filter": [ { "range": { "created_at": { "gte": "2026-10-01" } } } ] }
+  },
+  "sort": [ { "created_at": "desc" } ]
+}
+
+# D4. Team + status. Expect: 8 Service Desk incidents, all closed
+GET itops-knowledge-base-v1/_search
+{
+  "size": 25,
+  "_source": ["record_id", "title", "owner_team", "status"],
+  "query": {
+    "bool": {
+      "filter": [
+        { "term": { "owner_team": "IT-Service Desk" } },
+        { "term": { "status": "closed" } }
+      ]
+    }
+  }
+}
+
+############################################################
+# E. "Similar incidents" (troubleshooting use case)
+############################################################
+
+# E1. Incidents like INC-1709149 (iPad email). Expect: INC-1710815, INC-1708833 near the top
+GET itops-knowledge-base-v1/_search
+{
+  "_source": ["record_id", "title"],
+  "query": {
+    "more_like_this": {
+      "fields": ["title", "body"],
+      "like": [ { "_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1709149#0" } ],
+      "min_term_freq": 1,
+      "min_doc_freq": 1
+    }
+  }
+}
+
+############################################################
+# F. Overview counts
+############################################################
+
+# F1. Counts by service and priority. Expect: 17 services; P3 = 17, P2 = 7, P1 = 1
+GET itops-knowledge-base-v1/_search
+{
+  "size": 0,
+  "aggs": {
+    "by_service":  { "terms": { "field": "service.raw", "size": 30 } },
+    "by_priority": { "terms": { "field": "priority" } }
+  }
+}
+
+############################################################
+# G. Redaction check
+############################################################
+
+# G1. Names removed during redaction must not be searchable. Expect: 0 hits
+GET itops-knowledge-base-v1/_search
+{
+  "query": {
+    "multi_match": { "query": "Dawn Sandra Tamara Durand Jacky Wong McCarty Girouard", "fields": ["title", "body"] }
+  }
+}
+
+# G2. Redacted credentials are placeholders. Expect: 2 hits (INC-1708532, INC-1709480), showing "[CREDENTIAL]"
+GET itops-knowledge-base-v1/_search
+{
+  "_source": ["record_id"],
+  "query": { "match_phrase": { "body": "Password: CREDENTIAL" } },
+  "highlight": { "fields": { "body": {} } }
+}
+
+############################################################
+# Not testable yet
+############################################################
+# Vector (kNN) and hybrid queries need the "embedding" field, which this sample does not have.
+# Regenerate with: uv run python scripts/prepare_sample_data.py <export> --index itops-knowledge-base-v1 --embed

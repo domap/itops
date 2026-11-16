@@ -1,0 +1,6 @@
+# Team override for bmad-build: load the AWS OpenSearch skill when a change touches search.
+[workflow]
+persistent_facts = [
+  "file:{project-root}/docs/opensearch-skill-policy.md",
+  "If the work touches src/itops_agent/retrieval/ or infra/opensearch/, load the `amazon-opensearch-service` skill before writing query DSL, mappings or pipeline config, and tell the implementation subagent to do the same.",
+]

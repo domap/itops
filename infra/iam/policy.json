@@ -1,0 +1,46 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "ClaudeOnBedrock",
+      "Effect": "Allow",
+      "Action": ["bedrock:InvokeModel", "bedrock:InvokeModelWithResponseStream", "bedrock-mantle:CreateInference"],
+      "Resource": [
+        "arn:aws:bedrock:*::foundation-model/anthropic.claude-opus-5-5*",
+        "arn:aws:bedrock:*::foundation-model/anthropic.claude-opus-4-8*",
+        "arn:aws:bedrock:*:ACCOUNT_ID:inference-profile/*anthropic.claude-*",
+        "arn:aws:bedrock-mantle:REGION:ACCOUNT_ID:project/*"
+      ]
+    },
+    {
+      "Sid": "QueryEmbeddings",
+      "Effect": "Allow",
+      "Action": ["bedrock:InvokeModel"],
+      "Resource": "arn:aws:bedrock:REGION::foundation-model/amazon.titan-embed-text-v2:0"
+    },
+    {
+      "Sid": "Rerank",
+      "Effect": "Allow",
+      "Action": ["bedrock:Rerank", "bedrock:InvokeModel"],
+      "Resource": "arn:aws:bedrock:REGION::foundation-model/amazon.rerank-v1:0"
+    },
+    {
+      "Sid": "Guardrail",
+      "Effect": "Allow",
+      "Action": ["bedrock:ApplyGuardrail"],
+      "Resource": "arn:aws:bedrock:REGION:ACCOUNT_ID:guardrail/*"
+    },
+    {
+      "Sid": "OpenSearchReadOnly",
+      "Effect": "Allow",
+      "Action": ["es:ESHttpGet", "es:ESHttpPost"],
+      "Resource": "arn:aws:es:REGION:ACCOUNT_ID:domain/DOMAIN_NAME/itops-knowledge*"
+    },
+    {
+      "Sid": "OpenSearchServerlessReadOnly",
+      "Effect": "Allow",
+      "Action": ["aoss:APIAccessAll"],
+      "Resource": "arn:aws:aoss:REGION:ACCOUNT_ID:collection/COLLECTION_ID"
+    }
+  ]
+}

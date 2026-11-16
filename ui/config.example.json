@@ -1,0 +1,7 @@
+{
+  "authEnabled": true,
+  "tenantId": "<entra-tenant-id>",
+  "spaClientId": "<spa-app-client-id>",
+  "apiScope": "api://<api-app-client-id>/access_as_user",
+  "sourceHosts": []
+}

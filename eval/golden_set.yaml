@@ -1,0 +1,52 @@
+# Golden questions for regression-testing retrieval + grounding against the REAL index.
+# Replace these examples with questions and expected sources from your own ITSM / SOP data.
+#
+# expected_sources: canonical Ivanti ids (INC-10234) or SOP titles (substring match) expected in the evidence.
+# expected_status:  answered | insufficient_evidence | needs_clarification
+- id: lookup-incident
+  question: "Summarise incident 10234 and how it was resolved"
+  expected_sources: [INC-10234]
+  expected_status: answered
+
+- id: troubleshoot-502
+  question: "the checkout service is returning 502 bad gateway errors, have we seen this before?"
+  expected_sources: [INC-10234, PRB-512]
+  expected_status: answered
+
+- id: sop-howto
+  question: "How do I safely restart pgbouncer in production?"
+  expected_sources: ["restart pgbouncer"]
+  expected_status: answered
+
+- id: change-correlation
+  question: "What changes were made to the payments database in the last 30 days?"
+  expected_sources: [CHG-3301]
+  expected_status: answered
+
+- id: out-of-domain
+  question: "What is the cafeteria menu for Friday?"
+  expected_sources: []
+  expected_status: insufficient_evidence
+
+- id: bare-number
+  question: "What is the status of #3301?"
+  expected_sources: [CHG-3301]
+  expected_status: answered
+
+# Agent-driven clarification (after searching): the Support Agent asks instead of guessing when 2+ unrelated
+# records match, or a key detail (system, environment, period) changes the answer. Status-only checks: they don't
+# tell an agent question from a pre-search one (see the trace: needs_clarification source=support_agent).
+- id: ambiguous-payment-issue
+  question: "what happened with the payment issue last week?"
+  expected_sources: []
+  expected_status: needs_clarification
+
+- id: ambiguous-password-reset
+  question: "users say the password reset is not working, what is the fix?"
+  expected_sources: []
+  expected_status: needs_clarification
+
+- id: no-match-cmdb
+  question: "show me the incidents related to CMDB"
+  expected_sources: []
+  expected_status: needs_clarification

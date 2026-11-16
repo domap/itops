@@ -1,0 +1,337 @@
+# Hybrid search, RRF and rerank on itops-knowledge-base-v1, from OpenSearch Dashboards > Dev Tools.
+#
+# The search side needs an embedding model that OpenSearch can call itself (ML Commons connector to
+# Bedrock), so a query's text is embedded on the server. Replace the <PLACEHOLDERS> as you go:
+#   <ROLE_ARN>         IAM role that OpenSearch assumes to call Bedrock (needs bedrock:InvokeModel,
+#                      trusted by opensearchservice.amazonaws.com)
+#   <EMBED_MODEL_ID>   returned by step 1c
+#   <RERANK_MODEL_ID>  returned by step 6b
+#
+# Order: 1 embedding model -> 2 embed the 25 docs -> 3 vector -> 4 hybrid -> 5 RRF -> 6 rerank
+
+############################################################
+# 1. Embedding model (Titan Text Embeddings V2, 1024 dims, same model as the app)
+############################################################
+
+# 1a. Connector to Bedrock. Copy "connector_id" from the response.
+#     On Amazon OpenSearch Service this call needs iam:PassRole on <ROLE_ARN>. If Dev Tools returns a
+#     permissions error, send it as a SigV4-signed request (awscurl) or use the console's
+#     Integrations > Bedrock template, then continue here.
+POST _plugins/_ml/connectors/_create
+{
+  "name": "bedrock-titan-embed-v2",
+  "description": "Amazon Titan Text Embeddings V2",
+  "version": 1,
+  "protocol": "aws_sigv4",
+  "credential": { "roleArn": "<ROLE_ARN>" },
+  "parameters": {
+    "region": "us-east-1",
+    "service_name": "bedrock",
+    "model": "amazon.titan-embed-text-v2:0",
+    "dimensions": 1024,
+    "normalize": true,
+    "embeddingTypes": ["float"]
+  },
+  "actions": [
+    {
+      "action_type": "predict",
+      "method": "POST",
+      "url": "https://bedrock-runtime.${parameters.region}.amazonaws.com/model/${parameters.model}/invoke",
+      "headers": { "content-type": "application/json", "x-amz-content-sha256": "required" },
+      "request_body": "{ \"inputText\": \"${parameters.inputText}\", \"dimensions\": ${parameters.dimensions}, \"normalize\": ${parameters.normalize}, \"embeddingTypes\": ${parameters.embeddingTypes} }",
+      "pre_process_function": "connector.pre_process.bedrock.embedding",
+      "post_process_function": "connector.post_process.bedrock.embedding"
+    }
+  ]
+}
+
+# 1b. Register + deploy a model that uses the connector. Copy "task_id".
+POST _plugins/_ml/models/_register?deploy=true
+{
+  "name": "titan-embed-v2",
+  "function_name": "remote",
+  "description": "Titan V2 embeddings for itops",
+  "connector_id": "<CONNECTOR_ID>"
+}
+
+# 1c. Wait for "state": "COMPLETED" and copy "model_id" -> <EMBED_MODEL_ID>
+GET _plugins/_ml/tasks/<TASK_ID>
+
+# 1d. Smoke test: expect a list of 1024 floats
+POST _plugins/_ml/models/<EMBED_MODEL_ID>/_predict
+{
+  "parameters": { "inputText": "ipad not receiving email" }
+}
+
+############################################################
+# 2. Add embeddings to the 25 loaded documents
+############################################################
+
+# 2a. Ingest pipeline. It embeds the same text the app uses
+#     ("record_id | title | breadcrumb | service | category" + body), then drops the temporary field
+#     so the strict mapping accepts the document.
+PUT _ingest/pipeline/itops-embed
+{
+  "description": "Titan V2 embedding for itops chunks",
+  "processors": [
+    {
+      "script": {
+        "source": "def p = []; for (f in ['record_id','title','breadcrumb','service','category']) { if (ctx[f] != null) { p.add(ctx[f].toString()); } } ctx.embed_text = String.join(' | ', p) + '\\n' + ctx.body;"
+      }
+    },
+    { "text_embedding": { "model_id": "<EMBED_MODEL_ID>", "field_map": { "embed_text": "embedding" } } },
+    { "remove": { "field": "embed_text" } }
+  ]
+}
+
+# 2b. Re-run every document through the pipeline. Expect: "updated": 25, "failures": []
+POST itops-knowledge-base-v1/_update_by_query?pipeline=itops-embed&refresh=true
+
+# 2c. Check: expect 25
+GET itops-knowledge-base-v1/_count
+{
+  "query": { "exists": { "field": "embedding" } }
+}
+
+# 2d. Optional: embed anything loaded later automatically
+PUT itops-knowledge-base-v1/_settings
+{
+  "index.default_pipeline": "itops-embed"
+}
+
+############################################################
+# 3. Vector-only search (meaning, not keywords)
+############################################################
+
+# 3a. No word overlap with "tablets ... email", but should still find the iPad incidents
+#     (INC-1709149, INC-1710815)
+GET itops-knowledge-base-v1/_search
+{
+  "size": 5,
+  "_source": ["record_id", "title"],
+  "query": {
+    "neural": {
+      "embedding": { "query_text": "store handhelds can't get mail", "model_id": "<EMBED_MODEL_ID>", "k": 5 }
+    }
+  }
+}
+
+# 3b. Same, with a filter applied inside the kNN search (P2 only)
+GET itops-knowledge-base-v1/_search
+{
+  "size": 5,
+  "_source": ["record_id", "title", "priority"],
+  "query": {
+    "neural": {
+      "embedding": {
+        "query_text": "monitoring alert fired but system was fine",
+        "model_id": "<EMBED_MODEL_ID>",
+        "k": 5,
+        "filter": { "term": { "priority": "2" } }
+      }
+    }
+  }
+}
+
+############################################################
+# 4. Hybrid search: BM25 + vector, scores normalised (min-max) and combined
+#    This is the app's ITOPS_HYBRID_MODE=pipeline path (hybrid-search-pipeline.json).
+############################################################
+
+# 4a. Search pipeline: 40% keyword, 60% vector
+PUT _search/pipeline/itops-hybrid-pipeline
+{
+  "description": "Normalise and combine BM25 + k-NN scores for hybrid queries",
+  "phase_results_processors": [
+    {
+      "normalization-processor": {
+        "normalization": { "technique": "min_max" },
+        "combination": { "technique": "arithmetic_mean", "parameters": { "weights": [0.4, 0.6] } }
+      }
+    }
+  ]
+}
+
+# 4b. Hybrid query. The first sub-query is the app's BM25 query; the second is the vector query.
+#     The order must match the weights above. Filters go inside each sub-query.
+GET itops-knowledge-base-v1/_search?search_pipeline=itops-hybrid-pipeline
+{
+  "size": 10,
+  "_source": ["record_id", "title", "service"],
+  "query": {
+    "hybrid": {
+      "queries": [
+        {
+          "bool": {
+            "should": [
+              { "multi_match": {
+                  "query": "user locked out after password reset",
+                  "fields": ["record_id^6", "title^3", "service^2.5", "category^2", "summary^2", "breadcrumb^2", "body"],
+                  "fuzziness": "AUTO", "prefix_length": 2 } },
+              { "match_phrase": { "body": { "query": "user locked out after password reset", "slop": 3, "boost": 2 } } }
+            ],
+            "minimum_should_match": 1,
+            "filter": [ { "term": { "doc_type": "incident" } } ]
+          }
+        },
+        {
+          "neural": {
+            "embedding": {
+              "query_text": "user locked out after password reset",
+              "model_id": "<EMBED_MODEL_ID>",
+              "k": 40,
+              "filter": { "term": { "doc_type": "incident" } }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
+
+############################################################
+# 5. Hybrid with Reciprocal Rank Fusion (RRF) instead of score normalisation
+#    Same idea as the app's default client-side rrf_fuse() with rrf_k = 60. Needs OpenSearch 2.19+.
+############################################################
+
+# 5a. RRF search pipeline
+PUT _search/pipeline/itops-rrf-pipeline
+{
+  "description": "Hybrid BM25 + k-NN fused with RRF",
+  "phase_results_processors": [
+    {
+      "score-ranker-processor": {
+        "combination": { "technique": "rrf", "rank_constant": 60 }
+      }
+    }
+  ]
+}
+
+# 5b. Same hybrid query, fused by rank instead of score
+GET itops-knowledge-base-v1/_search?search_pipeline=itops-rrf-pipeline
+{
+  "size": 10,
+  "_source": ["record_id", "title", "service"],
+  "query": {
+    "hybrid": {
+      "queries": [
+        { "multi_match": {
+            "query": "user locked out after password reset",
+            "fields": ["record_id^6", "title^3", "service^2.5", "category^2", "summary^2", "breadcrumb^2", "body"],
+            "fuzziness": "AUTO", "prefix_length": 2 } },
+        { "neural": { "embedding": { "query_text": "user locked out after password reset", "model_id": "<EMBED_MODEL_ID>", "k": 40 } } }
+      ]
+    }
+  }
+}
+
+# 5c. Compare: run the two halves on their own and check the RRF order by hand.
+#     RRF score = 1/(60 + bm25_rank) + 1/(60 + vector_rank)
+GET itops-knowledge-base-v1/_search
+{
+  "size": 10, "_source": ["record_id", "title"],
+  "query": { "multi_match": { "query": "user locked out after password reset", "fields": ["title^3", "body"] } }
+}
+
+GET itops-knowledge-base-v1/_search
+{
+  "size": 10, "_source": ["record_id", "title"],
+  "query": { "neural": { "embedding": { "query_text": "user locked out after password reset", "model_id": "<EMBED_MODEL_ID>", "k": 10 } } }
+}
+
+############################################################
+# 6. Rerank the fused results with a cross-encoder (Cohere Rerank 3.5 on Bedrock)
+#    Rerank models are not offered in every Bedrock region (us-east-1 may not have them; us-west-2
+#    does). Set "region" to one where cohere.rerank-v3-5:0 is enabled for your account.
+############################################################
+
+# 6a. Rerank connector. Copy "connector_id".
+POST _plugins/_ml/connectors/_create
+{
+  "name": "bedrock-cohere-rerank-3-5",
+  "description": "Cohere Rerank 3.5 on Bedrock",
+  "version": 1,
+  "protocol": "aws_sigv4",
+  "credential": { "roleArn": "<ROLE_ARN>" },
+  "parameters": {
+    "region": "us-west-2",
+    "service_name": "bedrock",
+    "model": "cohere.rerank-v3-5:0",
+    "api_version": 2
+  },
+  "actions": [
+    {
+      "action_type": "predict",
+      "method": "POST",
+      "url": "https://bedrock-runtime.${parameters.region}.amazonaws.com/model/${parameters.model}/invoke",
+      "headers": { "content-type": "application/json", "x-amz-content-sha256": "required" },
+      "request_body": "{ \"query\": \"${parameters.query}\", \"documents\": ${parameters.documents}, \"top_n\": ${parameters.top_n}, \"api_version\": ${parameters.api_version} }",
+      "pre_process_function": "connector.pre_process.cohere.rerank",
+      "post_process_function": "connector.post_process.cohere.rerank"
+    }
+  ]
+}
+
+# 6b. Register + deploy, then GET the task and copy "model_id" -> <RERANK_MODEL_ID>
+POST _plugins/_ml/models/_register?deploy=true
+{
+  "name": "cohere-rerank-3-5",
+  "function_name": "remote",
+  "connector_id": "<RERANK_CONNECTOR_ID>"
+}
+
+GET _plugins/_ml/tasks/<TASK_ID>
+
+# 6c. Smoke test: expect one similarity score per document, highest for the first
+POST _plugins/_ml/models/<RERANK_MODEL_ID>/_predict
+{
+  "query_text": "ipad email not syncing",
+  "text_docs": ["iPad tablets are not receiving email", "Register not powered on"]
+}
+
+# 6d. Full pipeline: hybrid -> RRF -> rerank the top results
+PUT _search/pipeline/itops-rrf-rerank-pipeline
+{
+  "description": "Hybrid BM25 + k-NN, RRF fusion, then Cohere rerank",
+  "phase_results_processors": [
+    { "score-ranker-processor": { "combination": { "technique": "rrf", "rank_constant": 60 } } }
+  ],
+  "response_processors": [
+    {
+      "rerank": {
+        "ml_opensearch": { "model_id": "<RERANK_MODEL_ID>" },
+        "context": { "document_fields": ["title", "body"] }
+      }
+    }
+  ]
+}
+
+# 6e. Search with it. "size" is how many fused hits get reranked (the app uses 40).
+#     The query text for the reranker goes in "ext". The final _score is the rerank score (0..1),
+#     comparable to the app's min_rerank_score gate (0.2).
+GET itops-knowledge-base-v1/_search?search_pipeline=itops-rrf-rerank-pipeline
+{
+  "size": 20,
+  "_source": ["record_id", "title", "service"],
+  "query": {
+    "hybrid": {
+      "queries": [
+        { "multi_match": {
+            "query": "why did the alert fire if the server was healthy",
+            "fields": ["record_id^6", "title^3", "service^2.5", "category^2", "summary^2", "breadcrumb^2", "body"],
+            "fuzziness": "AUTO", "prefix_length": 2 } },
+        { "neural": { "embedding": { "query_text": "why did the alert fire if the server was healthy", "model_id": "<EMBED_MODEL_ID>", "k": 40 } } }
+      ]
+    }
+  },
+  "ext": {
+    "rerank": { "query_context": { "query_text": "why did the alert fire if the server was healthy" } }
+  }
+}
+
+############################################################
+# Clean up (optional)
+############################################################
+# DELETE _search/pipeline/itops-rrf-rerank-pipeline
+# DELETE _search/pipeline/itops-rrf-pipeline
+# POST _plugins/_ml/models/<MODEL_ID>/_undeploy

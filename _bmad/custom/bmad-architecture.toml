@@ -1,0 +1,9 @@
+# Team override for bmad-architecture: consult the AWS OpenSearch skill for search decisions.
+[workflow]
+persistent_facts = [
+  "file:{project-root}/docs/opensearch-skill-policy.md",
+]
+
+external_sources = [
+  "When a decision involves Amazon OpenSearch (index mapping, analyzers, k-NN engine/settings, hybrid search or score fusion, search pipelines, domain sizing, version, access control), load the `amazon-opensearch-service` skill (aws-data-analytics plugin, or via the AWS MCP Server's retrieve_skill) and use its Search/Operations guidance. Confirm the target domain's OpenSearch version before relying on version-specific features. Project contracts in docs/opensearch-skill-policy.md win over general advice. If the skill is unavailable, fall back to web research and note the gap.",
+]

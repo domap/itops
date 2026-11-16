@@ -1,0 +1,229 @@
+# OpenSearch Dashboards > Dev Tools. Run each request with the play button (or Ctrl/Cmd+Enter).
+
+# 1. Create the index with the itops mapping (skip if it already exists)
+PUT itops-knowledge-base-v1
+{
+  "settings": {
+    "index": {
+      "knn": true,
+      "number_of_shards": 2,
+      "number_of_replicas": 1
+    },
+    "analysis": {
+      "analyzer": {
+        "itops_text": {
+          "type": "custom",
+          "tokenizer": "standard",
+          "filter": [
+            "lowercase",
+            "asciifolding",
+            "itops_synonyms",
+            "english_stemmer"
+          ]
+        }
+      },
+      "filter": {
+        "english_stemmer": {
+          "type": "stemmer",
+          "language": "light_english"
+        },
+        "itops_synonyms": {
+          "type": "synonym_graph",
+          "lenient": true,
+          "synonyms": [
+            "db, database",
+            "k8s, kubernetes",
+            "oom, out of memory",
+            "cr, change request, rfc",
+            "sop, runbook, playbook, procedure",
+            "rca, root cause analysis",
+            "lb, load balancer, elb, alb",
+            "cert, certificate, ssl, tls"
+          ]
+        }
+      }
+    }
+  },
+  "mappings": {
+    "dynamic": "strict",
+    "properties": {
+      "chunk_id": {
+        "type": "keyword"
+      },
+      "parent_id": {
+        "type": "keyword"
+      },
+      "chunk_index": {
+        "type": "integer"
+      },
+      "source_system": {
+        "type": "keyword"
+      },
+      "doc_type": {
+        "type": "keyword"
+      },
+      "record_id": {
+        "type": "keyword"
+      },
+      "record_number": {
+        "type": "keyword"
+      },
+      "title": {
+        "type": "text",
+        "analyzer": "itops_text",
+        "fields": {
+          "raw": {
+            "type": "keyword",
+            "ignore_above": 512
+          }
+        }
+      },
+      "body": {
+        "type": "text",
+        "analyzer": "itops_text"
+      },
+      "summary": {
+        "type": "text",
+        "analyzer": "itops_text"
+      },
+      "breadcrumb": {
+        "type": "text",
+        "analyzer": "itops_text"
+      },
+      "url": {
+        "type": "keyword",
+        "index": false
+      },
+      "status": {
+        "type": "keyword"
+      },
+      "priority": {
+        "type": "keyword"
+      },
+      "service": {
+        "type": "text",
+        "analyzer": "itops_text",
+        "fields": {
+          "raw": {
+            "type": "keyword",
+            "ignore_above": 256
+          }
+        }
+      },
+      "category": {
+        "type": "text",
+        "analyzer": "itops_text",
+        "fields": {
+          "raw": {
+            "type": "keyword",
+            "ignore_above": 256
+          }
+        }
+      },
+      "owner_team": {
+        "type": "keyword"
+      },
+      "known_error": {
+        "type": "boolean"
+      },
+      "version": {
+        "type": "keyword"
+      },
+      "created_at": {
+        "type": "date"
+      },
+      "updated_at": {
+        "type": "date"
+      },
+      "related_ids": {
+        "type": "keyword"
+      },
+      "embedding": {
+        "type": "knn_vector",
+        "dimension": 1024,
+        "method": {
+          "name": "hnsw",
+          "engine": "faiss",
+          "space_type": "cosinesimil",
+          "parameters": {
+            "m": 16,
+            "ef_construction": 256
+          }
+        }
+      }
+    }
+  }
+}
+
+# 2. Load the 25 redacted incidents
+POST _bulk?refresh=true
+{"index": {"_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1707491#0"}}
+{"chunk_id": "ivanti:INC-1707491#0", "parent_id": "ivanti:INC-1707491", "chunk_index": 0, "source_system": "ivanti", "doc_type": "incident", "record_id": "INC-1707491", "record_number": "1707491", "title": "[PERSON] | Greencastle DC - SCI (Cognos) - Login Issue ", "body": "Issue: [PERSON] | Greencastle DC - SCI (Cognos) - Login Issue \nCause code: Other\nResolution: The SCI Cognos application was re-started via CR#71862 by App-tech team. Post the re-start could login to the application and reports started flowing. User's were also able to login. Closing as per user confirmation.", "summary": "P2 Closed incident - Distribution Center / Greencastle / SCI", "breadcrumb": "Resolution", "status": "closed", "priority": "2", "service": "Distribution Center", "category": "Greencastle / SCI", "owner_team": "IT-Supply Chain-Support", "created_at": "2026-09-01T09:26:43", "updated_at": "2026-09-01T11:09:53"}
+{"index": {"_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1707646#0"}}
+{"chunk_id": "ivanti:INC-1707646#0", "parent_id": "ivanti:INC-1707646", "chunk_index": 0, "source_system": "ivanti", "doc_type": "incident", "record_id": "INC-1707646", "record_number": "1707646", "title": "[PERSON] | Controller Not Powering On - TLB", "body": "Issue: [PERSON] | Controller Not Powering On - TLB\nCause code: Stores - Other\nResolution: We guided [NAME] through setting up their new back up battery unit and confirmed their Controller successfully powered on.", "summary": "P2 Closed incident - Stores Hardware / Back Office PC / Power", "breadcrumb": "Resolution", "status": "closed", "priority": "2", "service": "Stores Hardware", "category": "Back Office PC / Power", "owner_team": "IT-Service Desk", "created_at": "2026-09-02T13:13:03", "updated_at": "2026-09-02T20:16:52"}
+{"index": {"_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1707950#0"}}
+{"chunk_id": "ivanti:INC-1707950#0", "parent_id": "ivanti:INC-1707950", "chunk_index": 0, "source_system": "ivanti", "doc_type": "incident", "record_id": "INC-1707950", "record_number": "1707950", "title": "SOLARWINDS - SERVER_015 - ALERT: Warning CPU usage detected on SERVER_015.dmz01.local", "body": "Issue: SOLARWINDS - SERVER_015 - ALERT: Warning CPU usage detected on SERVER_015.dmz01.local\nCause code: Other\nResolution: I - Warning CPU usage detected on l02plrhsatcap01.dmz01.local\nF- CPU was under threshold\nA- No Action Taken\nR- CPU is Under Threshold and server is working fine. (Automatically Closed)\n\nTasks: 406 total,   1 running, 405 sleeping,   0 stopped,   0 zombie\n%Cpu(s):  0.2 us,  0.3 sy,  0.0 ni, 99.3 id,  0.0 wa,  0.1 hi,  0.0 si,  0.0 st\nMiB Mem :  15700.5 total,   5098.6 free,   6150.0 used,   4965.1 buff/cache\nMiB Swap:   8192.0 total,   5123.0 free,   3069.0 used.   9550.5 avail Mem\n\n    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND\n   1244 root      20   0 2195696 494356 274760 S   0.7   3.1   1837:33 falcon-+\n2541879 root      20   0       0      0      0 I   0.7   0.0   0:40.97 kworker+\n   1400 foreman+  20   0  280472 100028  11904 S   0.3   0.6 127:17.91 smart-p+\n   1448 root      20   0   32732  19584   9072 S   0.3   0.1 117:57.64 snmpd\n   1821 puppet    20   0 6324372   1.7g  14384 S   0.3  11.0 646:39.88 java\n   4057 postgres  20   0  217864 156924 151808 S   0.3   1.0  28:06.08 postmas+\n   4124 pulp      20   0  655252 163776  16256 S   0.3   1.0 161:24.62 pulpcor+\n2549952 root      20   0   10668   4480   3456 R   0.3   0.0   0:00.03 top", "summary": "P3 Closed incident - Infrastructure / Unix Server / Alert - CPU Usage", "breadcrumb": "Resolution", "status": "closed", "priority": "3", "service": "Infrastructure", "category": "Unix Server / Alert - CPU Usage", "owner_team": "IT-Infrastructure-Unix-Support", "created_at": "2026-09-04T15:36:54", "updated_at": "2026-09-04T16:53:45"}
+{"index": {"_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1708052#0"}}
+{"chunk_id": "ivanti:INC-1708052#0", "parent_id": "ivanti:INC-1708052", "chunk_index": 0, "source_system": "ivanti", "doc_type": "incident", "record_id": "INC-1708052", "record_number": "1708052", "title": "[NAME] | SAP - Password reset", "body": "Issue: [NAME] | SAP - Password reset\nCause code: Security - Password Expired\nResolution: Hi [NAME], \n\nWe have unlocked your SAP PE1 and reset the password and 1st time username and password has been sent to your Chico's and Vendor emails. Please ensure you log into your SAP PE1 account ASAP and change your 1st time password. Please note that if you fail your password after 3 attempts it will disable your SAP PE1 account again. Please ensure you access your SAP PE1 account again ASAP to ensure it is not disabled again due to inactivity. \nOnce your SAP PE1 account password is updated, you will be able to access your SAP PE1 account again. If any issues with changing your password or accessing your SAP PE1 account, please reach out to the  Service Desk at XXX-XXX-0005 and reference INC# 1708052", "summary": "P3 Closed incident - Software / SAP / Access", "breadcrumb": "Resolution", "status": "closed", "priority": "3", "service": "Software", "category": "SAP / Access", "owner_team": "IT-Security-Identity-Engineering", "created_at": "2026-09-07T06:40:15", "updated_at": "2026-09-07T07:43:09"}
+{"index": {"_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1708308#0"}}
+{"chunk_id": "ivanti:INC-1708308#0", "parent_id": "ivanti:INC-1708308", "chunk_index": 0, "source_system": "ivanti", "doc_type": "incident", "record_id": "INC-1708308", "record_number": "1708308", "title": "[PERSON] | SSO Password Issue - TLB", "body": "Issue: [PERSON] | SSO Password Issue - TLB\nCause code: Stores - Software\nResolution: We reset the associate's SSO password to a secure temporary password and then walked them through resetting this password once more to one of their own choice by using the ADSS web portal. After doing so, the associate was able to successfully log into all her needed applications using her newly created password. We advised her to monitor the behavior and that she may reference this incident number when calling back if the issue returns anytime soon.", "summary": "P3 Closed incident - Stores Software Non-POS / Security / SSO Login", "breadcrumb": "Resolution", "status": "closed", "priority": "3", "service": "Stores Software Non-POS", "category": "Security / SSO Login", "owner_team": "IT-Service Desk", "created_at": "2026-09-09T00:31:51", "updated_at": "2026-09-10T00:59:12"}
+{"index": {"_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1708532#0"}}
+{"chunk_id": "ivanti:INC-1708532#0", "parent_id": "ivanti:INC-1708532", "chunk_index": 0, "source_system": "ivanti", "doc_type": "incident", "record_id": "INC-1708532", "record_number": "1708532", "title": "[USER_ID] | Cashier Permissions Issue - OrPOS", "body": "Issue: [USER_ID] | Cashier Permissions Issue - OrPOS\nCause code: Other\nResolution: Issue :  Cashier Permissions Issue - OrPOS\nChecked and Found : Need to modified OIM account\nAction Taken : Permission level has been updated from HR end and reset the password\nResult : We have asked user to try with new password to login.\n\nWorkday URL : https://www.myworkday.com/wday/authgwy/knitwellgroup/login.htmld\n\nUsername: [USER_ID]\nPassword: [CREDENTIAL] (whereas MM is the month and DD is the date of the user's DOB.)", "summary": "P3 Closed incident - Stores Software POS / OrPOS / OrPOS - Cashier Login", "breadcrumb": "Resolution", "status": "closed", "priority": "3", "service": "Stores Software POS", "category": "OrPOS / OrPOS - Cashier Login", "owner_team": "IT-Applications-Support", "created_at": "2026-09-10T16:21:28", "updated_at": "2026-09-11T00:24:59"}
+{"index": {"_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1708833#0"}}
+{"chunk_id": "ivanti:INC-1708833#0", "parent_id": "ivanti:INC-1708833", "chunk_index": 0, "source_system": "ivanti", "doc_type": "incident", "record_id": "INC-1708833", "record_number": "1708833", "title": "| BOSS/CHARM/GlobalSTORE Password/Account Locked Issue - FAS", "body": "Issue: | BOSS/CHARM/GlobalSTORE Password/Account Locked Issue - FAS\nCause code: Security - Account Locked\nResolution: Checked credentials on Splunk, confirmed BOSS account is mapped and enabled. Logged into BOSS computer, guided associate through BOSS password  reset. Associate could not remember answers to her security questions. Guided associate into profile management to update her security questions. Associate successfully reset BOSS password. Reminded associate to please wait 15 minutes before using the new password on the iPad or Register to process locates. Confirmed associate can login to Dayforce on her phone. Closing ticket.", "summary": "P3 Closed incident - Stores Procedural / Stores Software POS Procedural / POS - Cashier Login", "breadcrumb": "Resolution", "status": "closed", "priority": "3", "service": "Stores Procedural", "category": "Stores Software POS Procedural / POS - Cashier Login", "owner_team": "IT-Service Desk", "created_at": "2026-09-14T10:22:53", "updated_at": "2026-09-15T20:35:50"}
+{"index": {"_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1708884#0"}}
+{"chunk_id": "ivanti:INC-1708884#0", "parent_id": "ivanti:INC-1708884", "chunk_index": 0, "source_system": "ivanti", "doc_type": "incident", "record_id": "INC-1708884", "record_number": "1708884", "title": "ECOM_CHICOS - ECOMHOST - Splunk Alert: Warning DCOM GCP Feed previous Akeneo job is still running", "body": "Issue: ECOM_CHICOS - ECOMHOST - Splunk Alert: Warning DCOM GCP Feed previous Akeneo job is still running\nCause code: Integration - Job\nResolution: Alert is due to:WHBM 10:30 PM akeneo -fabric  run with id:9a9e5a14-3f0e-4878-9e54-da0daaf0ad8c, high file count:70428 & SMA 10:30 PM run with id:91ea7d61-6e1b-42e6-a457-1fcb02c88005 ,high file count:46267 are \nstill running on 03/02 .Meanwhile 11:30 PM run started so alert triggered as previous job running. WHBM run completed at 12:48 AM on 03/03. SMA run completed at 1:49 AM on 03/03.", "summary": "P2 Closed incident - Operations / Chicos - Alerts / Splunk", "breadcrumb": "Resolution", "status": "closed", "priority": "2", "service": "Operations", "category": "Chicos - Alerts / Splunk", "owner_team": "IT-eCommerce-Chicos-Support", "created_at": "2026-09-14T15:29:14", "updated_at": "2026-09-14T15:55:27"}
+{"index": {"_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1708980#0"}}
+{"chunk_id": "ivanti:INC-1708980#0", "parent_id": "ivanti:INC-1708980", "chunk_index": 0, "source_system": "ivanti", "doc_type": "incident", "record_id": "INC-1708980", "record_number": "1708980", "title": "LFT0970 | VoIP Project Question ", "body": "Issue: LFT0970 | VoIP Project Question \nCause code: Other\nResolution: Granite tech is there to install the Edgeboot device and connect the modem to it. He was already given access.", "summary": "P2 Closed incident - Stores Network / Voice / Call Quality", "breadcrumb": "Resolution", "status": "closed", "priority": "2", "service": "Stores Network", "category": "Voice / Call Quality", "owner_team": "IT-Network-Store-Support", "created_at": "2026-09-15T12:45:13", "updated_at": "2026-09-15T13:27:39"}
+{"index": {"_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1709149#0"}}
+{"chunk_id": "ivanti:INC-1709149#0", "parent_id": "ivanti:INC-1709149", "chunk_index": 0, "source_system": "ivanti", "doc_type": "incident", "record_id": "INC-1709149", "record_number": "1709149", "title": "iPad: O365: None of the tablets are receiving email", "body": "Issue: iPad: O365: None of the tablets are receiving email\nCause code: Stores - Software\nResolution: Starting with TB01:\nSettings, WI-FI, confirmed it is connect to wireless whbm network.\nOpened outlook, enter store email address, this account does not exist.\nGuided associate into settings, apps, mail, add account.  Mail is downloading.\n\nStarting with TB02:\nAssociate was prompted to enter the mail password. \nAssociate successfully entered password and mail is downloading.\n\nStarting with TB31:\nGuided associate into settings, apps, mail, reentered mail password.  \nMail is downloading.\n\nStarting with TB32:\nOpened outlook. Mail is downloading.", "summary": "P3 Closed incident - Stores Mobile / iOS Device / iPad", "breadcrumb": "Resolution", "status": "closed", "priority": "3", "service": "Stores Mobile", "category": "iOS Device / iPad", "owner_team": "IT-Service Desk", "created_at": "2026-09-16T12:39:59", "updated_at": "2026-09-18T05:02:52"}
+{"index": {"_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1709246#0"}}
+{"chunk_id": "ivanti:INC-1709246#0", "parent_id": "ivanti:INC-1709246", "chunk_index": 0, "source_system": "ivanti", "doc_type": "incident", "record_id": "INC-1709246", "record_number": "1709246", "title": "LBR 4594 | Register Not Powered On - LBR", "body": "Issue: LBR 4594 | Register Not Powered On - LBR\nCause code: Stores - Hardware\nResolution: We confirmed with the manager the old battery back up has been replaced and the new one has been installed.", "summary": "P2 Closed incident - Stores Hardware / Register / Power Supply", "breadcrumb": "Resolution", "status": "closed", "priority": "2", "service": "Stores Hardware", "category": "Register / Power Supply", "owner_team": "IT-Service Desk", "created_at": "2026-09-17T06:31:46", "updated_at": "2026-09-17T06:41:20"}
+{"index": {"_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1709286#0"}}
+{"chunk_id": "ivanti:INC-1709286#0", "parent_id": "ivanti:INC-1709286", "chunk_index": 0, "source_system": "ivanti", "doc_type": "incident", "record_id": "INC-1709286", "record_number": "1709286", "title": "[PERSON] | Hardware - Headset Issue", "body": "Issue: [PERSON] | Hardware - Headset Issue\nCause code: Hardware - Failure\nResolution: -Connected to the user system and confirmed all microphone settings are set correctly but observed no audio input from the microphone.\n- User states when microphone boom in the upward position is the only time that this is working but has static in the audio. \n- A service request was opened on 2/13 under 422563 Requesting a new headset be dispatched to her. This service request was closed with \"Contacted [NAME]. [NAME] will send replacement headset.\" But the user has not yet received a headset from the workforce management team.\n- [NAME] is going to order a new wired headset from Amazon to replace the exact model of the one that she has now in the interest of getting this issue resolved. Estimated delivery 3/4 from amazon.\n- advised [NAME] to please follow up with [NAME] on replacement headset.", "summary": "P3 Closed incident - Hardware / Desktop / Sound/Speakers", "breadcrumb": "Resolution", "status": "closed", "priority": "3", "service": "Hardware", "category": "Desktop / Sound/Speakers", "owner_team": "IT-Service Desk", "created_at": "2026-09-17T11:36:54", "updated_at": "2026-09-17T11:42:53"}
+{"index": {"_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1709480#0"}}
+{"chunk_id": "ivanti:INC-1709480#0", "parent_id": "ivanti:INC-1709480", "chunk_index": 0, "source_system": "ivanti", "doc_type": "incident", "record_id": "INC-1709480", "record_number": "1709480", "title": "[PERSON] | Associate Brand Change Issue - TLB", "body": "Issue: [PERSON] | Associate Brand Change Issue - TLB\nCause code: Other\nResolution: I -  Associate Brand Change Issue - TLB\nF - Need to update email id\nA - We have updated the email id to loft.com\nR - Please try to login with below details\n\nWe have modified user account. Please inform user to login with below details.\n\nFor POS and PlayerLync\n\nUsername: [USER_ID]\nPassword: [CREDENTIAL] (whereas MM is the month, and DD is the date of the user's DOB.)\n\nFor Workday login :\n\nWorkday URL: https://www.myworkday.com/wday/authgwy/knitwellgroup/login.htmld\n\nUsername: [USER_ID]\nPassword: [CREDENTIAL] (whereas MM is the month, and DD is the date of the user's DOB.)", "summary": "P3 Closed incident - Stores Procedural / Stores Software POS Procedural / POS - Cashier Login", "breadcrumb": "Resolution", "status": "closed", "priority": "3", "service": "Stores Procedural", "category": "Stores Software POS Procedural / POS - Cashier Login", "owner_team": "IT-Applications-Support", "created_at": "2026-09-18T15:58:55", "updated_at": "2026-09-18T20:53:05"}
+{"index": {"_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1709578#0"}}
+{"chunk_id": "ivanti:INC-1709578#0", "parent_id": "ivanti:INC-1709578", "chunk_index": 0, "source_system": "ivanti", "doc_type": "incident", "record_id": "INC-1709578", "record_number": "1709578", "title": "SOLARWINDS - SERVER_031 - ALERT: Critical http://l02pljmpsymds03.corp.local:31415/app/ - URL is Down on SERVER_031", "body": "Issue: SOLARWINDS - SERVER_031 - ALERT: Critical http://l02pljmpsymds03.corp.local:31415/app/ - URL is Down on SERVER_031\nCause code: Other\nResolution: The servers were recently onboarded to SolarWinds. After the configuration, we observed intermittent slowness when accessing the Symmetric UI. During this period, the health status of the servers fluctuated for a short time. Due to the slowness, an alert was triggered; however, the issue auto‑resolved after some time once the system performance stabilized. (Automatically Closed)", "summary": "P2 Closed incident - Operations / Alerts / Solarwinds", "breadcrumb": "Resolution", "status": "closed", "priority": "2", "service": "Operations", "category": "Alerts / Solarwinds", "owner_team": "IT-Store-Applications-Development", "created_at": "2026-09-20T09:27:40", "updated_at": "2026-09-20T11:08:33"}
+{"index": {"_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1710085#0"}}
+{"chunk_id": "ivanti:INC-1710085#0", "parent_id": "ivanti:INC-1710085", "chunk_index": 0, "source_system": "ivanti", "doc_type": "incident", "record_id": "INC-1710085", "record_number": "1710085", "title": "[PERSON]| Citrix JDA Allocations SOMA is missing in AD", "body": "Issue: [PERSON]| Citrix JDA Allocations SOMA is missing in AD\nCause code: Security - Permissions\nResolution: Hi [NAME], \n\nI have updated your Chico's AD account to include the Citrix JDA EP Soma and Citrix JDA Allocations per request. If you have not already requested JDA access please open the correct JDA Allocation or JDA Enterprise Planning form in ISM. Please make sure if you are requesting a SR form for JDA Allocation or EP you are selecting the form for the Chico's brand since it is for your Chico's account. If any issues, please reach out to the Service Desk at XXX-XXX-0005 for assistance submitting a JDA EP or Allocation request form.", "summary": "P3 Closed incident - Software / Citrix / Session Issue", "breadcrumb": "Resolution", "status": "closed", "priority": "3", "service": "Software", "category": "Citrix / Session Issue", "owner_team": "IT-Security-Identity-Engineering", "created_at": "2026-09-24T12:37:00", "updated_at": "2026-09-25T23:02:56"}
+{"index": {"_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1710282#0"}}
+{"chunk_id": "ivanti:INC-1710282#0", "parent_id": "ivanti:INC-1710282", "chunk_index": 0, "source_system": "ivanti", "doc_type": "incident", "record_id": "INC-1710282", "record_number": "1710282", "title": "Chicos.com customers unable to view address and saved payments", "body": "Issue: Chicos.com customers unable to view address and saved payments\nCause code: User - Error\nResolution: - Data recovery focused on credit card and contact sub‑collections for Chicos only.\n- Scripts developed and tested by QA use BigQuery snapshots (real‑time images) as the recovery source, since GCP backups restore entire collections only. Partial / cherry‑pick restores are not supported.\n- Scripts executed over multiple days to first recover credit cards followed by contacts", "summary": "P1 Closed incident - E-Commerce / Chicos / Profile - Account Issue", "breadcrumb": "Resolution", "status": "closed", "priority": "1", "service": "E-Commerce", "category": "Chicos / Profile - Account Issue", "owner_team": "IT-Database-Engineering", "created_at": "2026-09-25T21:16:10", "updated_at": "2026-10-03T14:38:28"}
+{"index": {"_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1710304#0"}}
+{"chunk_id": "ivanti:INC-1710304#0", "parent_id": "ivanti:INC-1710304", "chunk_index": 0, "source_system": "ivanti", "doc_type": "incident", "record_id": "INC-1710304", "record_number": "1710304", "title": "JDA Allocation Issue", "body": "Issue: JDA Allocation Issue\nCause code: Other\nResolution: PO 4502229286 ended up on auto split report in error due to MIT & BBR running at same time.\nUnits from reserve will need to be sent to the stores.\n\npo's that were on the Auto-split, these did split due to an error on the DC system side.  Please look at your bulks to see how much more went to Ecom than should have.  If we need to push out from Ecom to stores, please work with [NAME] on making that happen.", "summary": "P3 Closed incident - Merchandising / JDA Allocation / General Issue", "breadcrumb": "Resolution", "status": "closed", "priority": "3", "service": "Merchandising", "category": "JDA Allocation / General Issue", "owner_team": "IT-Merchandising-Allocation-Chicos-Support", "created_at": "2026-09-26T11:40:54", "updated_at": "2026-09-26T13:24:14"}
+{"index": {"_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1710320#0"}}
+{"chunk_id": "ivanti:INC-1710320#0", "parent_id": "ivanti:INC-1710320", "chunk_index": 0, "source_system": "ivanti", "doc_type": "incident", "record_id": "INC-1710320", "record_number": "1710320", "title": "[PERSON] | MAO Login Issue - ANN", "body": "Issue: [PERSON] | MAO Login Issue - ANN\nCause code: User - Training\nResolution: MAO Login issue: The password of user [USER_ID] doesn't match the MAO password policy. The current password failed as  Password must contain at least one special character.. Please advise her to change the password in POS.\n \nThe password must satisfy the below points,\n\n1. must contain a special char\n\n2. must not contain 3 consecutive char\n\n3. must be at least 8 char\n\n4. must not be same as last 3 passwords\n\n5.special characters accepted for password in MAO\n\nNote : MAO accepatble special characters(\"^(?=.[_`~!@#$^&()\\\\-=+\\\\[\\\\]{}\\\\\\\\|:;,.<>?/]).\")", "summary": "P3 Closed incident - Stores Software Non-POS / Security / MAO Login", "breadcrumb": "Resolution", "status": "closed", "priority": "3", "service": "Stores Software Non-POS", "category": "Security / MAO Login", "owner_team": "IT-eCommerce-DOM-Support", "created_at": "2026-09-26T21:15:23", "updated_at": "2026-09-26T21:21:24"}
+{"index": {"_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1710607#0"}}
+{"chunk_id": "ivanti:INC-1710607#0", "parent_id": "ivanti:INC-1710607", "chunk_index": 0, "source_system": "ivanti", "doc_type": "incident", "record_id": "INC-1710607", "record_number": "1710607", "title": "[USER_ID] | OFS Online Tender Authorization Error - LBR", "body": "Issue: [USER_ID] | OFS Online Tender Authorization Error - LBR\nCause code: Other\nResolution: Aurus states that, For clarification we compare the approved processor request to the declined processor request but we did not found any thing suspicious all parameters looks good.\nTo determine the exact reason for the decline, the Aurus team raised the issue with the Bread Financial processor. According to their response, this is a valid decline and there is no issue from the processor side.\nPlease raise a new incident if the same issue occurs again.", "summary": "P3 Closed incident - Stores Software POS / In Store eCommerce / OFS - Authorization Issue", "breadcrumb": "Resolution", "status": "closed", "priority": "3", "service": "Stores Software POS", "category": "In Store eCommerce / OFS - Authorization Issue", "owner_team": "IT-Store-Applications-Development", "created_at": "2026-09-29T14:57:55", "updated_at": "2026-09-30T01:13:56"}
+{"index": {"_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1710791#0"}}
+{"chunk_id": "ivanti:INC-1710791#0", "parent_id": "ivanti:INC-1710791", "chunk_index": 0, "source_system": "ivanti", "doc_type": "incident", "record_id": "INC-1710791", "record_number": "1710791", "title": "[PERSON] | Training Course Issue - FAS", "body": "Issue: [PERSON] | Training Course Issue - FAS\nCause code: Stores - Software\nResolution: We followed up with the store and [NAME] confirmed that [NAME] was no longer having issues with their time sensitive training course.", "summary": "P3 Closed incident - Email Listener / Email / Email", "breadcrumb": "Resolution", "status": "closed", "priority": "3", "service": "Email Listener", "category": "Email / Email", "owner_team": "IT-Service Desk", "created_at": "2026-09-30T17:13:35", "updated_at": "2026-09-30T17:45:04"}
+{"index": {"_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1710815#0"}}
+{"chunk_id": "ivanti:INC-1710815#0", "parent_id": "ivanti:INC-1710815", "chunk_index": 0, "source_system": "ivanti", "doc_type": "incident", "record_id": "INC-1710815", "record_number": "1710815", "title": "iPad: Offline: TB21 and TB22 not connected to network", "body": "Issue: iPad: Offline: TB21 and TB22 not connected to network\nCause code: Stores - Software\nResolution: Rebooted both iPads. Confirmed they connected to the wireless CHS network. Inventory still giving error messages. Uninstall/reinstalled Inventory app. Invalid username or password.  Logged into BOSS computer and guided associate through BOSS password reset process. Associate successfully reset BOSS password. Reminded associate to please wait 15 minutes before using the new password on the iPad. Closing ticket.", "summary": "P3 Closed incident - Stores Mobile / iOS Device / iPad", "breadcrumb": "Resolution", "status": "closed", "priority": "3", "service": "Stores Mobile", "category": "iOS Device / iPad", "owner_team": "IT-Service Desk", "created_at": "2026-09-30T21:20:57", "updated_at": "2026-10-01T01:28:15"}
+{"index": {"_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1711008#0"}}
+{"chunk_id": "ivanti:INC-1711008#0", "parent_id": "ivanti:INC-1711008", "chunk_index": 0, "source_system": "ivanti", "doc_type": "incident", "record_id": "INC-1711008", "record_number": "1711008", "title": "[PERSON] | Domain Account - Account Unlock", "body": "Issue: [PERSON] | Domain Account - Account Unlock\nCause code: Other\nResolution: I:[PERSON] | Domain Account - Account Unlock, the user needed their dmz adm account unlocked.\n\nF :Upon checking, the DMZ account was found to be already unlocked.\n \nA :As per the user’s request, the password was reset for the DMZ account and the updated credentials were shared with the user personally.\n \nR :User was informed about the password reset and asked to validate the access. The issue has been resolved successfully.", "summary": "P3 Closed incident - Security / Account Unlock / Other Application", "breadcrumb": "Resolution", "status": "closed", "priority": "3", "service": "Security", "category": "Account Unlock / Other Application", "owner_team": "IT-Infrastructure-Windows-Support", "created_at": "2026-10-02T12:42:40", "updated_at": "2026-10-02T15:38:07"}
+{"index": {"_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1711206#0"}}
+{"chunk_id": "ivanti:INC-1711206#0", "parent_id": "ivanti:INC-1711206", "chunk_index": 0, "source_system": "ivanti", "doc_type": "incident", "record_id": "INC-1711206", "record_number": "1711206", "title": "UnknownCRPC | Software - Bamboo Rose - ASN/UCC Labels", "body": "Issue: UnknownCRPC | Software - Bamboo Rose - ASN/UCC Labels\nCause code: User - Training\nResolution: Issue Reported: User reported that they were receiving error messages when attempting to submit the ASN for a shipment that has already shipped. \nError:\nUCC Carton Details is not correct for VPO Line 00050196536688666 and Sales Order Line 00050196536688666\nUCC Carton Details is not correct for VPO Line 00050196536688673 and Sales Order Line 00050196536688673\nUCC Carton Details is not correct for VPO Line 00050196536688680 and Sales Order Line 00050196536688680\nUCC Carton Details is not correct for VPO Line 00050196536688697 and Sales Order Line 00050196536688697\nUCC Carton Details is not correct for VPO Line 00050196536688703 and Sales Order Line 00050196536688703\n\n-------------------------------------------------------\n\nResolution:  Upon checking the UCC details for those above-mentioned line items we saw that there were lots of other extra entries as well which is not expected. As user already cancelled the PL, we suggested the user to create a new PL and to ensure that each line includes the correct UCC information corresponding to the begin and end carton numbers.", "summary": "P3 Closed incident - Sourcing / Bamboo Rose / Invoice/PO Issue", "breadcrumb": "Resolution", "status": "closed", "priority": "3", "service": "Sourcing", "category": "Bamboo Rose / Invoice/PO Issue", "owner_team": "IT-Sourcing-Systems-Support", "created_at": "2026-10-05T12:51:01", "updated_at": "2026-10-05T14:45:10"}
+{"index": {"_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1711320#0"}}
+{"chunk_id": "ivanti:INC-1711320#0", "parent_id": "ivanti:INC-1711320", "chunk_index": 0, "source_system": "ivanti", "doc_type": "incident", "record_id": "INC-1711320", "record_number": "1711320", "title": "GCP - CHICOSFAS - [ALERT - Critical] DCOM - CRITICAL - [Preview] Preview-Sync-Service: Promos Sync Job Failure", "body": "Issue: GCP - CHICOSFAS - [ALERT - Critical] DCOM - CRITICAL - [Preview] Preview-Sync-Service: Promos Sync Job Failure\nCause code: Integration - Error\nResolution: There was a network error. successful after rerun.\nERROR 2026-03-05T18:02:00.403656974Z [severity: ERROR] [resource.labels.containerName: web-container] {\"APP\":\"preview-sync-services\", \"BRAND\":\"\", \"JOB_ID\":\"c79b91f5-e126-41e5-8051-8a0feb3fa625\", \"JOB_NAME\":\"preview-fabric-promos-sync-job\", \"LEVEL\":\"ERROR\", \"LOGGER\":\"com.kwg.preview.repository.FabricRepository\", \"MESSAGE\":\"Exception while fetching Item ids From SKUs 504 Gateway Timeout: \"{\"code\":\"INTERNAL_ERROR\",\"message\":\"Endpoint request timed out\"}\"\", \"METHOD\":\"lambda$fetchItemIdsForSkusFromTarget$1:444\", \"ORIGIN\":\"\", \"PID\":\"1\", \"PROFILE\":\"preview\", \"SESSION\":\"59CFA1D5E7D5EBCC4253589DCAE32124\", \"SPAN_ID\":\"5a63f7344ab99146\", \"THREAD\":\"tomcat-handler-52\", \"TRACE_ID\":\"1ebd809ebfac9be3adf65fe49a627dbe\", \"timestamp\":\"2026-03-05 18:02:00.402Z\"}\n  {\n    \"insertId\": \"7xvdcbo05hjke7a7\",\n    \"jsonPayload\": {\n      \"PROFILE\": \"preview\",\n      \"SESSION\": \"59CFA1D5E7D5EBCC4253589DCAE32124\",\n      \"SPAN_ID\": \"5a63f7344ab99146\",\n      \"LEVEL\": \"ERROR\",\n      \"TRACE_ID\": \"1ebd809ebfac9be3adf65fe49a627dbe\",\n      \"APP\": \"preview-sync-services\",\n      \"MESSAGE\": \"Exception while fetching Item ids From SKUs 504 Gateway Timeout: \\\"{\\\"code\\\":\\\"INTERNAL_ERROR\\\",\\\"message\\\":\\\"Endpoint request timed out\\\"}\\\"\",\n      \"THREAD\": \"tomcat-handler-52\",\n      \"JOB_ID\": \"c79b91f5-e126-41e5-8051-8a0feb3fa625\",\n      \"timestamp\": \"2026-03-05 18:02:00.402Z\",\n      \"ORIGIN\": \"\",\n      \"LOGGER\": \"com.kwg.preview.repository.FabricRepository\",\n      \"JOB_NAME\": \"preview-fabric-promos-sync-job\",\n      \"PID\": \"1\",\n      \"METHOD\": \"lambda$fetchItemIdsForSkusFromTarget$1:444\",\n      \"BRAND\": \"\"\n    },\n    \"resource\": {\n      \"type\": \"k8s_container\",\n      \"labels\": {\n        \"cluster_name\": \"chicos-prod-autopilot-cluster-2\",\n        \"pod_name\": \"preview-sync-services-deployment-7649d74798-gqkvn\",\n        \"container_name\": \"web-container\",\n        \"location\": \"us-east1\",\n        \"namespace_name\": \"preview\",\n        \"project_id\": \"commerce-prod-chicos\"\n      }\n    },\n    \"timestamp\": \"2026-03-05T18:02:00.403656974Z\",\n    \"severity\": \"ERROR\",\n    \"labels\": {\n      \"compute.googleapis.com/resource_name\": \"gk3-chicos-prod-autopilo-nap-rb2nfhnz-12e6f268-xdz5\",\n      \"logging.gke.io/top_level_controller_type\": \"Deployment\",\n      \"k8s-pod/pod-template-hash\": \"7649d74798\",\n      \"logging.gke.io/top_level_controller_name\": \"preview-sync-services-deployment\",\n      \"k8s-pod/app\": \"preview-sync-services\"\n    },\n    \"logName\": \"projects/commerce-prod-chicos/logs/stdout\",\n    \"receiveTimestamp\": \"2026-03-05T18:02:02.561910288Z\"\n  }", "summary": "P2 Closed incident - E-Commerce / Chicos / ATG/SFSC - Website Content Issue", "breadcrumb": "Resolution", "status": "closed", "priority": "2", "service": "E-Commerce", "category": "Chicos / ATG/SFSC - Website Content Issue", "owner_team": "IT-eCommerce-Chicos-Support", "created_at": "2026-10-06T08:10:01", "updated_at": "2026-10-06T11:21:13"}
+{"index": {"_index": "itops-knowledge-base-v1", "_id": "ivanti:INC-1711402#0"}}
+{"chunk_id": "ivanti:INC-1711402#0", "parent_id": "ivanti:INC-1711402", "chunk_index": 0, "source_system": "ivanti", "doc_type": "incident", "record_id": "INC-1711402", "record_number": "1711402", "title": "[NAME] MGF Sourcing - MGF Sanghai cannot connect to Chicos VPN", "body": "Issue: [NAME] MGF Sourcing - MGF Sanghai cannot connect to Chicos VPN\nCause code: Other\nResolution: IFAR\n\nIssues :- MGF Sanghai cannot connect to Chicos VPN.\n\nFindings :- No issues observed from internal Network team side.\n\nAction Taken :- No action taken from internal network team. After investigation, Vendor team identified that the root cause was an ISP routing problem affecting connectivity to the US from HK/SHA between 3pm and 6pm HKT on March 5th. Fortunately, the ISP has resolved the issue at the same day and connection back to normal now. \n\nResult:-  Issue has been resolved and they given confirmation to close the incident. PFA.", "summary": "P3 Closed incident - Network / Virtual Private Network (VPN) / Connectivity", "breadcrumb": "Resolution", "status": "closed", "priority": "3", "service": "Network", "category": "Virtual Private Network (VPN) / Connectivity", "owner_team": "IT-Network-Support", "created_at": "2026-10-06T16:56:03", "updated_at": "2026-10-06T16:56:46"}
+
+# 3. Check: expect "count": 25
+GET itops-knowledge-base-v1/_count
+
+# 4. Try a keyword search
+GET itops-knowledge-base-v1/_search
+{
+  "size": 3,
+  "_source": ["record_id", "title", "service", "priority"],
+  "query": { "multi_match": { "query": "password reset", "fields": ["title^3", "body"] } }
+}
+
+# 5. Optional: point the app's default index name at v1 (only if no index called itops-knowledge exists)
+POST _aliases
+{
+  "actions": [ { "add": { "index": "itops-knowledge-base-v1", "alias": "itops-knowledge" } } ]
+}
+
+# Start over if needed
+# DELETE itops-knowledge-base-v1

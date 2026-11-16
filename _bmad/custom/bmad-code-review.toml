@@ -1,0 +1,23 @@
+# Team override for bmad-code-review: an extra OpenSearch reviewer for search/infra changes.
+[workflow]
+persistent_facts = [
+  "file:{project-root}/docs/opensearch-skill-policy.md",
+]
+
+[[workflow.review_layers]]
+id = "opensearch-reviewer"
+name = "OpenSearch Reviewer"
+when = "Only when the diff touches src/itops_agent/retrieval/, infra/opensearch/ or infra/iam/."
+instruction = """
+Launch a subagent with this prompt:
+
+You are an Amazon OpenSearch reviewer. Load the `amazon-opensearch-service` skill (Search and Operations capabilities); if it is unavailable, say so in one line and review from general OpenSearch knowledge.
+
+Read `{project-root}/docs/opensearch-skill-policy.md` — its project rules override general advice.
+
+Review the unified diff at `{diff_file}` for: query DSL correctness (bool/filter vs scoring, multi_match and fuzziness, k-NN filtering), hybrid search and fusion behaviour, mapping/analyzer changes that would break the index contract or require a re-index, k-NN engine and space settings, SigV4/service name (es vs aoss), least-privilege IAM, performance (candidate pool sizes, round trips), and anything that weakens the relevance gates, exact ticket lookup, filter relaxation notes or stale-SOP flag.
+
+Do not run AWS commands or change any resources. Output a Markdown list of findings only: one-line title, file:line, and why it matters.
+
+Do not spawn subagents of your own. Return your findings as text in your final message; do not route them through any findings-reporting tool the host may offer.
+"""

@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+eval/results.json
+dist/
+build/
+
+# raw Ivanti export (contains PII) - only the redacted sample-bulk.ndjson belongs in git
+infra/opensearch/*sample-data*
