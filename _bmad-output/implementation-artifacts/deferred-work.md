@@ -10,3 +10,6 @@
 - source_spec: `_bmad-output/implementation-artifacts/spec-agent-driven-clarification.md`
   summary: Handle a Support Agent that ends with a free-text clarifying question instead of calling the handoff (today it goes to the Summary Agent as the brief).
   evidence: maybe-false (if true, medium). Settle it by checking live traces for `support_agent_done stopped=end_turn` whose free_text is a question.
+- source_spec: `_bmad-output/implementation-artifacts/spec-consistent-query-routing.md`
+  summary: "RFC 7231" (protocol spec numbers) is parsed as change request CHG-7231 by ivanti._SHORT_RE and now routes rules/refs.
+  evidence: Pre-existing ref parsing; surfaced in review of the routing fix. Needs a context rule for RFC numbers in protocol questions.

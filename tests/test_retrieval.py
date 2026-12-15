@@ -39,6 +39,20 @@ def test_intent_detection():
     assert analyze_query("what changed on payments-db last week").intent == Intent.CHANGE_CORRELATION
     assert analyze_query("root cause of the pgbouncer exhaustion").intent == Intent.ROOT_CAUSE
     assert analyze_query("summarise incident 10234").intent == Intent.LOOKUP
+    # record-type words are a hint, never an intent: CR and incident questions get the same intent
+    assert analyze_query("what happened in CR 71862").intent == Intent.LOOKUP
+    assert analyze_query("what happened in incident 1710304").intent == Intent.LOOKUP
+    assert analyze_query("any CRs for the Greencastle DC").intent == Intent.GENERAL
+    assert analyze_query("change requests for SAP").record_types == [DocType.CHANGE]
+    assert analyze_query("rollback of the payments release").intent == Intent.CHANGE_CORRELATION
+
+
+def test_lone_number_is_a_ticket_only_on_its_own():
+    assert analyze_query("1710304").record_numbers == ["1710304"]
+    assert analyze_query("summarise 1710304").record_numbers == ["1710304"]
+    assert not analyze_query("PO 4502229286 stuck").record_numbers
+    assert not analyze_query("error 503").record_numbers
+    assert not extract_refs("1710304")  # tool-argument semantics unchanged (parse_one handles bare digits)
 
 
 def test_time_window_priority_and_status():

@@ -92,6 +92,8 @@ TOOL_DEFINITIONS: list[dict[str, Any]] = [
 ]
 
 
+NOT_FOUND_NOTE = "Not found in the index: "  # get_ticket_by_id; the Orchestrator reads it back
+
 @dataclass
 class EvidenceStore:
     """Every hit any tool returned in this request, keyed by chunk id."""
@@ -247,7 +249,7 @@ class KnowledgeTools:
         found_nums = {h.doc.record_number for h in hits}
         missing = [i for i in ids if i not in found_ids] + [f"#{n}" for n in numbers if n not in found_nums]
         if missing:
-            note = f"Not found in the index: {', '.join(missing)}"
+            note = f"{NOT_FOUND_NOTE}{', '.join(missing)}"
             if note not in self.store.notes:
                 self.store.notes.append(note)
         return hits

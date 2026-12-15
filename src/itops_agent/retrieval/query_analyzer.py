@@ -44,9 +44,9 @@ ACRONYMS: dict[str, str] = {
 
 INTENT_PATTERNS: list[tuple[Intent, re.Pattern[str]]] = [
     (Intent.CHANGE_CORRELATION, re.compile(
-        r"\b(what changed|recent changes?|change requests?|deploy(ed|ment)?s?|changes? (on|to|for)|"
-        r"\bcrs?\b|chg|maintenance window|rollback)\b", re.I)),
-    (Intent.ROOT_CAUSE, re.compile(r"\b(root cause|rca|why did|known error|problem record|underlying cause)\b", re.I)),
+        r"\b(what changed|recent changes?|deploy(ed|ment)?s?|changes? (on|to|for)|maintenance window|rollback)\b",
+        re.I)),
+    (Intent.ROOT_CAUSE, re.compile(r"\b(root cause|rca|why did|known error|underlying cause)\b", re.I)),
     (Intent.HOW_TO, re.compile(
         r"\b(how (do|to|can|should)|steps? to|procedure|sop|runbook|playbook|guide|process for|restart|failover)\b",
         re.I)),
@@ -56,6 +56,22 @@ INTENT_PATTERNS: list[tuple[Intent, re.Pattern[str]]] = [
         r"cannot|can't|crash(es|ed|ing)?|exceptions?|alerts?|alarms?|5\d\d|4\d\d|similar incidents?|"
         r"seen this before|degraded|unreachable|throwing)\b", re.I)),
 ]
+
+# Record-type words are a search hint (QueryAnalysis.record_types), never an intent: "CR 71862" and
+# "incident 1710304" must route the same way. Plain "change" and "problem" are too common to count
+# ("change" / "problem" only before a ticket number: "change 71862", "problem 5120", "problem #512").
+RECORD_TYPE_PATTERNS: list[tuple[DocType, re.Pattern[str]]] = [
+    (DocType.INCIDENT, re.compile(r"\b(?:incidents?|incs?)(?![a-z])", re.I)),
+    (DocType.PROBLEM, re.compile(
+        r"\b(?:problem (?:records?|tickets?)\b|prbs?(?![a-z])|"
+        r"problem(?=\s*(?:no\.?|number|[#:])\s*#?\s*\d{3,9}\b|\s+\d{4,9}\b))", re.I)),
+    (DocType.CHANGE, re.compile(
+        r"\b(?:change requests?\b|crs?(?![a-z])|chgs?(?![a-z])|rfcs?(?![a-z])|"
+        r"change(?=\s*(?:no\.?|number|[#:])\s*#?\s*\d{3,9}\b|\s+\d{4,9}\b))", re.I)),
+]
+# A question that is only a number (5-9 digits) plus lookup words is a ticket lookup: "1710304",
+# "summarise 1710304". A number inside a sentence ("PO 4502229286 stuck", "error 503") is not.
+_LONE_NUMBER_RE = re.compile(r"(?<![\w#-])(\d{5,9})(?![\w-])")
 
 PRIORITY_RE = re.compile(r"\b(?:p|priority\s*)([1-5])\b", re.I)
 RELATIVE_RE = re.compile(r"\b(?:last|past|previous)\s+(\d+)?\s*(hour|day|week|month|year)s?\b", re.I)
@@ -120,6 +136,8 @@ def _has_subject(text: str) -> bool:
     rest = text.replace("'", "").replace("\u2019", "")
     for _intent, pattern in INTENT_PATTERNS:
         rest = pattern.sub(" ", rest)
+    for _type, pattern in RECORD_TYPE_PATTERNS:
+        rest = pattern.sub(" ", rest)
     return any(len(w) >= 2 and w not in GENERIC_WORDS and not w.startswith("redacted")
                for w in _SUBJECT_TOKEN_RE.findall(rest.lower()))
 
@@ -127,7 +145,23 @@ def _has_subject(text: str) -> bool:
 LOOKUP_WORDS = frozenset({
     "summarise", "summarize", "summary", "show", "open", "get", "details", "detail", "what", "is", "are",
     "status", "of", "the", "for", "about", "on", "compare", "and", "vs", "versus", "tell", "me", "please",
+    "check", "find", "look", "lookup",
 })
+
+
+def record_types_in(text: str) -> list[DocType]:
+    return [t for t, pattern in RECORD_TYPE_PATTERNS if pattern.search(text)]
+
+
+def lone_numbers(text: str) -> list[str]:
+    """Ticket numbers in a question that is only numbers and lookup words ("1710304", "summarise 1710304")."""
+    numbers = _LONE_NUMBER_RE.findall(text)
+    if not numbers:
+        return []
+    words = re.findall(r"[a-z]+", _LONE_NUMBER_RE.sub(" ", text).lower())
+    if any(len(w) >= 3 and w not in LOOKUP_WORDS for w in words) or re.search(r"\d", _LONE_NUMBER_RE.sub(" ", text)):
+        return []
+    return list(dict.fromkeys(str(int(n)) for n in numbers))
 
 
 def _now() -> datetime:
@@ -171,24 +205,33 @@ def _doc_types_for(intent: Intent) -> list[DocType]:
     }.get(intent, [])
 
 
-def doc_types_for_intents(intents: Iterable[Intent]) -> list[DocType]:
-    """Union of the doc types each intent wants. An intent with no restriction ([]) means no restriction."""
+def doc_types_for_intents(intents: Iterable[Intent], record_types: Iterable[DocType] = ()) -> list[DocType]:
+    """Union of the doc types each intent wants, plus the record types the engineer named.
+
+    An intent with no restriction ([]) drops the intent restriction; then only the named record types (if
+    any) restrict the filter. Named record types ("CR", "incident") fill an unrestricted filter and extend a
+    restricted one ("runbook for the CR process" -> SOPs and changes).
+    """
     out: list[DocType] = []
     for intent in intents:
         types = _doc_types_for(intent)
         if not types:
-            return []
+            out = []
+            break
         out += [t for t in types if t not in out]
-    return out
+    return out + [t for t in record_types if t not in out]
 
 
 def analyze_query(question: str, now: datetime | None = None) -> QueryAnalysis:
     now = now or _now()
     text = " ".join(question.split())
     refs = extract_refs(text)
+    if not refs:
+        refs.numbers = lone_numbers(text)
     intent = _intent(text, bool(refs))
+    record_types = record_types_in(text)
 
-    filters = SearchFilters(doc_types=_doc_types_for(intent))
+    filters = SearchFilters(doc_types=doc_types_for_intents([intent], record_types))
     lowered = text.lower()
     if "confluence" in lowered:
         filters.source_systems.append(SourceSystem.CONFLUENCE)
@@ -214,6 +257,7 @@ def analyze_query(question: str, now: datetime | None = None) -> QueryAnalysis:
         intent=intent,
         record_ids=refs.ids,
         record_numbers=refs.numbers,
+        record_types=record_types,
         filters=filters,
         expansions=expansions,
         needs_clarification=needs_clarification,
@@ -251,7 +295,7 @@ def merge_classification(analysis: QueryAnalysis, cls: IntentClassification,
             secondaries.append(i)
 
     filters = analysis.filters.model_copy(deep=True)
-    filters.doc_types = doc_types_for_intents([primary, *secondaries])
+    filters.doc_types = doc_types_for_intents([primary, *secondaries], analysis.record_types)
     delta = TIME_WINDOW_DELTAS.get(cls.time_window)
     if filters.updated_after is None and delta is not None:
         filters.updated_after = now - delta
@@ -302,8 +346,9 @@ def _is_refs_lookup(text: str) -> bool:
 def route_intent(analysis: QueryAnalysis) -> IntentRoute:
     """Deterministic gate: literal questions keep the regex analysis; everything else goes to the classifier.
 
-    Reason precedence: refs-lookup -> cue -> time -> no-subject -> no-pattern / multi-pattern -> single-pattern.
-    A ticket ref counts as a subject.
+    Reason precedence: refs-lookup -> cue -> time -> refs -> no-subject -> no-pattern / multi-pattern ->
+    single-pattern. Any other question with a ticket ref stays on the rules route ("refs"), whatever the
+    ticket type and extra words: the named records are fetched first.
     """
     text = analysis.normalized
     if (analysis.record_ids or analysis.record_numbers) and _is_refs_lookup(text):
@@ -313,7 +358,9 @@ def route_intent(analysis: QueryAnalysis) -> IntentRoute:
         return IntentRoute("llm", "cue:since" if "since" in cues else f"cue:{cues[0]}")
     if analysis.filters.updated_after is None and (m := UNPARSED_TIME_RE.search(text)):
         return IntentRoute("llm", f"time:{' '.join(m.group(1).lower().split())}")
-    if not (analysis.record_ids or analysis.record_numbers) and not _has_subject(text):
+    if analysis.record_ids or analysis.record_numbers:
+        return IntentRoute("rules", "refs")
+    if not _has_subject(text):
         return IntentRoute("llm", "no-subject")
     matched = [intent for intent, pattern in INTENT_PATTERNS if pattern.search(text)]
     if not matched:

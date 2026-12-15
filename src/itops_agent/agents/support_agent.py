@@ -36,6 +36,9 @@ MAX_CLARIFICATION_QUESTION_CHARS = 400  # longer is an answer in disguise: it wo
 REPLY_NOTE = ("This question is the engineer's reply to your clarifying question (original question plus the "
               "detail they chose). Do not ask again: answer from the evidence, or hand off with "
               "clarification_question '' and say in gaps what is missing.")
+SEARCH_FIRST = ("Not handed off: search first. You have not run any search and no record was fetched, so there "
+                "is nothing to base a question on. Search with the tools, then hand off; ask a clarifying "
+                "question only if the results are ambiguous or nothing relevant comes back.")
 
 HANDOFF_DEFINITION: dict[str, Any] = {
     "name": HANDOFF_TOOL,
@@ -93,6 +96,7 @@ class SupportHandoff:
     clarification_question: str = ""  # '' = the agent can answer; else ask this instead of summarising
     clarification_options: list[str] = field(default_factory=list)
     clarification_replaced: bool = False  # the agent's question named an unretrieved record: default used
+    clarification_replaced_reason: str = ""  # "unknown_ids" / "too_long" when clarification_replaced
     free_text: str = ""            # used only if the agent stopped without calling the handoff tool
     dropped_findings: int = 0      # findings removed because they named records that were never retrieved
     iterations: int = 0
@@ -174,6 +178,8 @@ class SupportAgent:
                                    detail="fallback=rules", error=True))
             return analysis
         merged = merge_classification(analysis, cls)
+        if merged.needs_clarification:
+            log.info("clarification_route", route=route.route, reason=route.reason)
         secondary = ",".join(i.value for i in merged.secondary_intents)
         trace.append(AgentStep(agent=self.persona.name, skill="query-understanding", action="classify_intent",
                                detail=f"source=llm primary={merged.intent.value} secondary=[{secondary}]"))
@@ -211,10 +217,16 @@ class SupportAgent:
             handoff.likely_cause = ""
             handoff.dropped_findings += 1
         question = str(raw.get("clarification_question") or "").strip()
-        if question and (unknown(question) or len(question) > MAX_CLARIFICATION_QUESTION_CHARS):
+        unknown_refs = extract_refs(question)
+        unknown_ids = sorted({*(set(unknown_refs.ids) - known_ids),
+                              *(f"#{n}" for n in set(unknown_refs.numbers) - known_nums)})
+        if question and (unknown_ids or len(question) > MAX_CLARIFICATION_QUESTION_CHARS):
             # Same rule as findings: never ask about a record nobody retrieved; an over-long "question" is an
             # ungrounded answer in disguise. Options would no longer fit the default question.
             handoff.clarification_question, handoff.clarification_replaced = DEFAULT_CLARIFICATION, True
+            handoff.clarification_replaced_reason = "unknown_ids" if unknown_ids else "too_long"
+            log.info("clarification_replaced", reason=handoff.clarification_replaced_reason, ids=unknown_ids,
+                     question_chars=len(question))
         elif question:
             handoff.clarification_question = question
             options: list[str] = []
@@ -257,6 +269,8 @@ class SupportAgent:
         handoff: SupportHandoff | None = None
         stopped, free_text = "max_iterations", ""
         iteration = 0
+        searched = bool(seeded)  # a work tool ran or a named record was pre-fetched
+        rejected_ask = False     # a clarification before any search is rejected once
         while iteration < self.s.max_agent_iterations and handoff is None:
             iteration += 1
             response = self.llm.create(
@@ -285,12 +299,23 @@ class SupportAgent:
 
             messages.append({"role": "assistant", "content": response.content})
             work = [b for b in tool_uses if b.name != HANDOFF_TOOL]
+            searched = searched or bool(work)
             with ThreadPoolExecutor(max_workers=max(1, min(4, len(work)))) as pool:
                 results = dict(zip([b.id for b in work],
                                    pool.map(lambda b: tools.execute(b.name, dict(b.input)), work), strict=True))
             tool_results = []
             for block in tool_uses:
                 if block.name == HANDOFF_TOOL:
+                    asks = bool(str(dict(block.input).get("clarification_question") or "").strip())
+                    if asks and not searched and not rejected_ask:
+                        # Search before asking: a question with no evidence behind it is a guess at what to ask.
+                        rejected_ask = True
+                        trace.append(AgentStep(agent=self.persona.name, skill="handoff", action=HANDOFF_TOOL,
+                                               detail="rejected: clarification before any search", error=True))
+                        log.info("clarification_rejected", reason="no_search", iteration=iteration)
+                        tool_results.append({"type": "tool_result", "tool_use_id": block.id,
+                                             "content": SEARCH_FIRST, "is_error": True})
+                        continue
                     handoff = self._accept_handoff(dict(block.input), tools)
                     stopped = "handoff"
                     trace.append(AgentStep(agent=self.persona.name, skill="handoff", action=HANDOFF_TOOL,

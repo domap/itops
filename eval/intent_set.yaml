@@ -77,6 +77,28 @@
   expect_intents: [lookup]
   clarify: false
   in_scope: true
+# Record-type words are a hint, never an intent: the same phrasing routes the same way for any ticket type.
+- id: cr-what-happened
+  question: "what happened in CR 71862"
+  route: rules
+  primary_in: [lookup]
+  expect_intents: [lookup]
+  clarify: false
+  in_scope: true
+- id: incident-what-happened
+  question: "what happened in incident 1710304"
+  route: rules
+  primary_in: [lookup]
+  expect_intents: [lookup]
+  clarify: false
+  in_scope: true
+- id: lone-ticket-number
+  question: "1710304"
+  route: rules
+  primary_in: [lookup]
+  expect_intents: [lookup]
+  clarify: false
+  in_scope: true
 - id: outlook-slow
   question: "Outlook is slow for the finance team"
   route: rules

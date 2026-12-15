@@ -266,7 +266,9 @@ def test_missing_key_detail_asks_for_it():
 
 def test_nothing_matches_uses_the_agents_tailored_question():
     question = "I found no CMDB incidents. Which CI class or CMDB sync job do you mean?"
-    orch, llm = build([asking_handoff(question)], [])
+    search = {"query": "quantum flux capacitor misalignment", "doc_types": [], "updated_within_days": 0}
+    no_hits = message([tool_use("search_knowledge_base", search, "t1")], stop_reason="tool_use")
+    orch, llm = build([no_hits, asking_handoff(question)], [])
     ans = orch.ask("quantum flux capacitor misalignment detected", USER)
     assert ans.status == AnswerStatus.NEEDS_CLARIFICATION
     assert ans.clarification_question == ans.answer_markdown == question

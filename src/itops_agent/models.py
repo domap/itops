@@ -112,7 +112,9 @@ class QueryAnalysis(BaseModel):
     normalized: str
     intent: Intent
     record_ids: list[str] = Field(default_factory=list)      # canonical ids (type known)
-    record_numbers: list[str] = Field(default_factory=list)  # bare numbers ("#10234"), type unknown
+    record_numbers: list[str] = Field(default_factory=list)  # bare numbers ("10234", no "#"), type unknown
+    # Record-type words ("CR", "incident", "problem record") as a search hint; never an intent.
+    record_types: list[DocType] = Field(default_factory=list)
     filters: SearchFilters = Field(default_factory=SearchFilters)
     expansions: list[str] = Field(default_factory=list)
     needs_clarification: bool = False

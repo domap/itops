@@ -5,12 +5,13 @@ from pathlib import Path
 
 import pytest
 import yaml
-from fakes import FakeEmbedder, FakeSearchBackend, ScriptedLLM, corpus, settings
+from fakes import FakeEmbedder, FakeSearchBackend, ScriptedLLM, corpus, message, settings, text_block, tool_use
+from structlog.testing import capture_logs
 from test_intent_classifier import HANDOFF, SEARCH, build, cited_answer, intent_reply
 
 from itops_agent.agents.llm import LLMError, UsageMeter
 from itops_agent.agents.support_agent import SupportAgent
-from itops_agent.models import AnswerStatus, UserContext
+from itops_agent.models import AnswerStatus, DocType, Intent, UserContext
 from itops_agent.orchestrator import OUT_OF_SCOPE_MSG
 from itops_agent.retrieval.query_analyzer import DEFAULT_CLARIFICATION, IntentRoute, analyze_query, route_intent
 from itops_agent.retrieval.search import HybridSearcher
@@ -42,7 +43,7 @@ def route(question: str) -> IntentRoute:
     ("#3301", IntentRoute("rules", "refs-lookup")),
     ("ticket #3301", IntentRoute("rules", "refs-lookup")),
     ("Show me the details of incident no. 812 please", IntentRoute("rules", "refs-lookup")),
-    ("INC-10234 is failing", IntentRoute("rules", "single-pattern:troubleshoot")),
+    ("INC-10234 is failing", IntentRoute("rules", "refs")),
     ("INC-10234 is back again", IntentRoute("llm", "cue:again")),
     # vague questions that match one pattern but name nothing specific -> classifier (may clarify)
     ("it's not working", IntentRoute("llm", "no-subject")),
@@ -69,6 +70,79 @@ def route(question: str) -> IntentRoute:
 ])
 def test_matrix_and_refs(question, expected):
     assert route(question) == expected
+
+
+# ------------------------------------------------------------------ consistent routing across ticket types
+
+
+@pytest.mark.parametrize(("question", "ids", "numbers", "expected"), [
+    ("1710304", [], ["1710304"], IntentRoute("rules", "refs-lookup")),
+    ("summarise 1710304", [], ["1710304"], IntentRoute("rules", "refs-lookup")),
+    ("what happened in CR 71862", ["CHG-71862"], [], IntentRoute("rules", "refs")),
+    ("what happened in incident 1710304", ["INC-1710304"], [], IntentRoute("rules", "refs")),
+    ("INC-10234 is back again", ["INC-10234"], [], IntentRoute("llm", "cue:again")),
+])
+def test_ticket_refs_route_the_same_whatever_the_type(question, ids, numbers, expected):
+    a = analyze_query(question, NOW)
+    assert (a.record_ids, a.record_numbers) == (ids, numbers)
+    assert route_intent(a) == expected
+    if expected.reason in ("refs", "refs-lookup"):
+        assert a.intent == Intent.LOOKUP
+
+
+@pytest.mark.parametrize("question", ["PO 4502229286 stuck", "error 503", "server 12345 is down",
+                                      "1234", "1710304 4502229286x"])
+def test_number_inside_a_sentence_is_not_a_ticket(question):
+    a = analyze_query(question, NOW)
+    assert not a.record_ids and not a.record_numbers
+
+
+@pytest.mark.parametrize(("question", "ids", "numbers", "types", "expected"), [
+    ("what happened in problem record 5120", [], ["5120"], [DocType.PROBLEM], IntentRoute("rules", "refs")),
+    ("change 71862", ["CHG-71862"], [], [DocType.CHANGE], IntentRoute("rules", "refs-lookup")),
+    ("what's 1710304", [], ["1710304"], [], IntentRoute("rules", "refs-lookup")),
+    ("check 1710304", [], ["1710304"], [], IntentRoute("rules", "refs-lookup")),
+])
+def test_record_type_and_lone_number_rows(question, ids, numbers, types, expected):
+    a = analyze_query(question, NOW)
+    assert (a.record_ids, a.record_numbers, a.record_types) == (ids, numbers, types)
+    assert a.intent == Intent.LOOKUP and route_intent(a) == expected
+
+
+def test_problem_before_a_small_count_is_not_a_record_type():
+    assert analyze_query("had a problem 3 times today", NOW).record_types == []
+
+
+def test_record_type_words_are_a_hint_not_an_intent():
+    cr, inc = analyze_query("CR for Greencastle DC", NOW), analyze_query("incident for Greencastle DC", NOW)
+    assert route_intent(cr) == route_intent(inc)
+    assert cr.intent == inc.intent == Intent.GENERAL
+    assert cr.record_types == [DocType.CHANGE] and inc.record_types == [DocType.INCIDENT]
+    assert cr.filters.doc_types == [DocType.CHANGE] and inc.filters.doc_types == [DocType.INCIDENT]
+    # a restricted intent filter is extended, not replaced
+    assert analyze_query("runbook for the CR approval", NOW).filters.doc_types == [DocType.SOP, DocType.CHANGE]
+    # "problem" alone is a generic word; before a number or as "problem record" it is a record type
+    assert analyze_query("I have a problem with SAP", NOW).record_types == []
+    assert analyze_query("problem record for SAP", NOW).record_types == [DocType.PROBLEM]
+    assert analyze_query("PRB512 details", NOW).record_types == [DocType.PROBLEM]
+
+
+PHRASINGS = [
+    "what happened in {t} {n}",
+    "summarise {t} {n}",
+    "can you look into {t} {n} for the warehouse team",
+    "{t} {n} is failing",
+    "how do I close {t} {n}",
+    "{t} {n} keeps coming back",
+]
+TICKETS = [("CR", "71862"), ("change request", "71862"), ("incident", "1710304"), ("INC", "1710304"),
+           ("problem", "5120"), ("PRB", "5120")]
+
+
+@pytest.mark.parametrize("phrasing", PHRASINGS)
+def test_paraphrase_route_is_the_same_for_every_ticket_type(phrasing):
+    routes = {t: route(phrasing.format(t=t, n=n)) for t, n in TICKETS}
+    assert len(set(routes.values())) == 1, routes
 
 
 def test_reason_precedence():
@@ -241,6 +315,148 @@ def test_classifier_failure_falls_back_and_loop_runs():
     step = next(t for t in ans.trace if t.action == "classify_intent")
     assert step.agent == "Support Agent" and step.detail == "fallback=rules" and step.error
     assert llm.requests and ans.status == AnswerStatus.ANSWERED
+
+
+# ------------------------------------------------------------------ search before asking
+
+
+ASK_EARLY = message([tool_use("handoff_to_summary_agent", {
+    "findings": [], "likely_cause": "", "recommended_sops": [], "gaps": [], "evidence_sufficient": False,
+    "clarification_question": "Which checkout environment do you mean?", "clarification_options": []}, "h0")],
+    stop_reason="tool_use")
+
+
+def test_ask_before_any_search_is_rejected_once_then_the_agent_searches():
+    s = settings()
+    llm = ScriptedLLM(s, [ASK_EARLY, SEARCH, HANDOFF])
+    trace = []
+    q = "Outlook is slow for the finance team"
+    with capture_logs() as logs:
+        handoff = SupportAgent(s, llm).run(q, analyze_query(q, NOW), _tools(s), UsageMeter(), trace)
+    assert handoff.stopped_reason == "handoff" and handoff.iterations == 3
+    assert not handoff.clarification_question
+    rejected = llm.requests[1]["messages"][-1]["content"][0]
+    assert rejected["is_error"] and "search first" in rejected["content"]
+    assert any(t.detail == "rejected: clarification before any search" for t in trace)
+    assert any(e["event"] == "clarification_rejected" for e in logs)
+
+
+def test_ask_before_search_is_rejected_only_once():
+    s = settings()
+    llm = ScriptedLLM(s, [ASK_EARLY, ASK_EARLY])
+    q = "Outlook is slow for the finance team"
+    handoff = SupportAgent(s, llm).run(q, analyze_query(q, NOW), _tools(s), UsageMeter(), [])
+    assert handoff.clarification_question == "Which checkout environment do you mean?"
+
+
+def test_ask_after_a_search_is_accepted():
+    s = settings()
+    llm = ScriptedLLM(s, [SEARCH, ASK_EARLY])
+    q = "Outlook is slow for the finance team"
+    handoff = SupportAgent(s, llm).run(q, analyze_query(q, NOW), _tools(s), UsageMeter(), [])
+    assert handoff.iterations == 2 and handoff.clarification_question == "Which checkout environment do you mean?"
+
+
+def test_ask_with_seeded_ticket_is_accepted():
+    s = settings()
+    llm = ScriptedLLM(s, [ASK_EARLY])
+    q = "INC-10234 is failing"
+    handoff = SupportAgent(s, llm).run(q, analyze_query(q, NOW), _tools(s), UsageMeter(), [])
+    assert handoff.iterations == 1 and handoff.clarification_question
+
+
+def test_replaced_question_is_logged_with_reason():
+    s = settings()
+    ask = message([tool_use("handoff_to_summary_agent", {
+        "findings": [], "likely_cause": "", "recommended_sops": [], "gaps": [], "evidence_sufficient": False,
+        "clarification_question": "Do you mean INC-99999?", "clarification_options": []}, "h1")],
+        stop_reason="tool_use")
+    llm = ScriptedLLM(s, [SEARCH, ask])
+    q = "Outlook is slow for the finance team"
+    with capture_logs() as logs:
+        handoff = SupportAgent(s, llm).run(q, analyze_query(q, NOW), _tools(s), UsageMeter(), [])
+    assert handoff.clarification_replaced and handoff.clarification_replaced_reason == "unknown_ids"
+    event = next(e for e in logs if e["event"] == "clarification_replaced")
+    assert event["reason"] == "unknown_ids" and event["ids"] == ["INC-99999"]
+
+
+# ------------------------------------------------------------------ named ticket not found, clarification logs
+
+
+def _uncited(params):
+    return message([text_block("## Summary\nNothing in the results covers this ticket.")])
+
+
+def _not_covered(params):
+    return message([text_block("## Summary\nNo matching records were found in the search results.\n"
+                               "## Confidence & gaps\nThe evidence does not cover the question.")])
+
+
+def test_named_ticket_missing_is_reported_plainly():
+    orch, _ = build([SEARCH, HANDOFF], [_uncited, _uncited])
+    ans = orch.ask("CR 71862", USER_CTX)
+    assert ans.answer_markdown.startswith("CHG-71862 isn't in the knowledge base.\n\n")
+    assert any(t.action == "refs_not_found" for t in ans.trace)
+
+
+def test_lone_number_missing_is_reported_plainly():
+    orch, _ = build([HANDOFF], [])
+    ans = orch.ask("1710304", USER_CTX)
+    assert ans.answer_markdown.startswith("Ticket 1710304 isn't in the knowledge base.")
+
+
+def test_found_ticket_gets_no_not_found_line():
+    orch, _ = build([HANDOFF], [cited_answer])
+    ans = orch.ask("summarise INC-10234", USER_CTX)
+    assert "isn't in the knowledge base" not in ans.answer_markdown
+
+
+def test_found_bare_number_gets_no_not_found_line():
+    orch, _ = build([HANDOFF], [cited_answer])
+    ans = orch.ask("summarise 10234", USER_CTX)
+    assert "knowledge base." not in ans.answer_markdown
+
+
+def test_two_missing_refs_are_named_together():
+    orch, _ = build([HANDOFF], [])
+    ans = orch.ask("compare CR 71862 and INC-99999", USER_CTX)
+    assert ans.answer_markdown.startswith("CHG-71862 and INC-99999 aren't in the knowledge base.\n\n")
+
+
+def test_refused_answer_is_not_prefixed():
+    orch, _ = build([SEARCH, HANDOFF], [message([], stop_reason="refusal")])
+    ans = orch.ask("CR 71862", USER_CTX)
+    assert ans.status == AnswerStatus.REFUSED
+    assert "knowledge base." not in ans.answer_markdown
+
+
+def test_failed_lookup_gives_no_not_found_line(monkeypatch):
+    orch, _ = build([HANDOFF], [])
+
+    def down(*a, **kw):
+        raise RuntimeError("opensearch down")
+
+    monkeypatch.setattr(orch.searcher, "get_records", down)
+    ans = orch.ask("CR 71862", USER_CTX)
+    assert "knowledge base." not in ans.answer_markdown
+    assert not any(t.action == "refs_not_found" for t in ans.trace)
+
+
+@pytest.mark.parametrize(("question", "kw", "source"), [
+    ("help", {}, "regex"),
+    ("printer on floor 3", {"intent": [intent_reply(needs_clarification=True,
+                                                    clarification_question="Which printer?")]}, "llm"),
+    ("Outlook is slow for the finance team", {"support": [SEARCH, ASK_EARLY]}, "support_agent"),
+    ("Outlook is slow for the finance team", {"support": [SEARCH, HANDOFF], "summary": [_not_covered]},
+     "no_match"),
+])
+def test_every_clarification_stop_logs_source_and_reason(question, kw, source):
+    orch, _ = build(**kw)
+    with capture_logs() as logs:
+        ans = orch.ask(question, USER_CTX)
+    assert ans.status == AnswerStatus.NEEDS_CLARIFICATION
+    event = next(e for e in logs if e["event"] == "clarification")
+    assert event["source"] == source and event["reason"]
 
 
 # ------------------------------------------------------------------ helpers

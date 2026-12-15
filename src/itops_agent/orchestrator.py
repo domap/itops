@@ -46,7 +46,7 @@ from itops_agent.retrieval.context import assemble_records, select_evidence
 from itops_agent.retrieval.ivanti import extract_refs
 from itops_agent.retrieval.query_analyzer import DEFAULT_CLARIFICATION, analyze_query
 from itops_agent.retrieval.search import HybridSearcher
-from itops_agent.tools.knowledge_tools import EvidenceStore, KnowledgeTools
+from itops_agent.tools.knowledge_tools import NOT_FOUND_NOTE, EvidenceStore, KnowledgeTools
 
 log = get_logger(__name__)
 ORCHESTRATOR = "Orchestrator"
@@ -72,6 +72,21 @@ def _sources_markdown(hits: list[SearchHit]) -> str:
         link = f"[{h.citation_title}]({h.doc.url})" if h.doc.url else h.citation_title
         lines.append(f"{i}. {link} ({h.doc.doc_type.value}{status}{updated}){stale}")
     return "\n".join(lines)
+
+
+def _missing_refs_line(analysis: QueryAnalysis, store: EvidenceStore) -> str:
+    """"CHG-71862 isn't in the knowledge base." for named tickets a successful lookup reported missing.
+
+    Only the "Not found in the index: ..." note counts: a lookup that failed (backend error) proves nothing.
+    """
+    reported = {r.strip() for n in store.notes if n.startswith(NOT_FOUND_NOTE)
+                for r in n[len(NOT_FOUND_NOTE):].split(",")}
+    missing = [i for i in analysis.record_ids if i in reported]
+    missing += [f"Ticket {n}" for n in analysis.record_numbers if f"#{n}" in reported]
+    if not missing:
+        return ""
+    names = missing[0] if len(missing) == 1 else ", ".join(missing[:-1]) + " and " + missing[-1]
+    return f"{names} {'isn' if len(missing) == 1 else 'aren'}'t in the knowledge base."
 
 
 def _is_strong(hit: SearchHit, s: Settings) -> bool:
@@ -121,12 +136,15 @@ class Orchestrator:
         usage = UsageMeter()
         trace: list[AgentStep] = []
         warnings: list[str] = []
+        not_found = ""  # "CHG-71862 isn't in the knowledge base." once the named tickets were looked up
 
         def step(action: str, detail: str = "") -> None:
             trace.append(AgentStep(agent=ORCHESTRATOR, action=action, detail=detail))
 
         def respond(status: AnswerStatus, markdown: str, **kw: object) -> AgentAnswer:
             step("respond", status.value)
+            if not_found and status not in (AnswerStatus.BLOCKED, AnswerStatus.REFUSED):
+                markdown = f"{not_found}\n\n{markdown}"
             ans = AgentAnswer(request_id=request_id, status=status, question=question, answer_markdown=markdown,
                               usage=usage.totals, latency_ms=timings, trace=trace, warnings=warnings, **kw)
             log.info("answer", status=status.value, confidence=ans.confidence, latency_ms=timings,
@@ -149,6 +167,8 @@ class Orchestrator:
             step("clarification_reply", "pre-search clarification skipped")
         elif analysis.needs_clarification:  # regex says too vague: never reaches the Support Agent
             question_text = analysis.clarification_question or DEFAULT_CLARIFICATION
+            log.info("clarification", outcome="needs_clarification", source="regex", reason="too_short",
+                     guarded=False, options=0, clarification_reply=False)
             return respond(AnswerStatus.NEEDS_CLARIFICATION, question_text,
                            clarification_question=question_text, confidence="none")
 
@@ -176,6 +196,10 @@ class Orchestrator:
                 warnings.append("Support Agent was unavailable; used direct search instead.")
                 self._direct_search(clean_question, analysis, store)
                 step("direct_search", f"{len(store.hits)} hits")
+        if not early:
+            not_found = _missing_refs_line(analysis, store)
+            if not_found:
+                step("refs_not_found", not_found)
         if early == "out_of_scope":
             step("out_of_scope", "classifier in_scope=false, no refs, regex intent general")
             return respond(AnswerStatus.INSUFFICIENT_EVIDENCE, OUT_OF_SCOPE_MSG, confidence="none")
@@ -185,6 +209,8 @@ class Orchestrator:
             if replaced:
                 q = DEFAULT_CLARIFICATION
             step("needs_clarification", f"source=llm guarded={replaced}")
+            log.info("clarification", outcome="needs_clarification", source="llm", reason="classifier",
+                     guarded=replaced, options=0, clarification_reply=False)
             return respond(AnswerStatus.NEEDS_CLARIFICATION, q, clarification_question=q, confidence="none")
         if store.injection_flags:
             warnings.append(f"{store.injection_flags} retrieved passage(s) contained instruction-like text "
@@ -212,11 +238,13 @@ class Orchestrator:
             if clarification_reply:  # one round only: still ambiguous after a reply -> "not found"
                 return self._not_found_after_reply(respond, step, evidence, "support_agent_asked_again")
             guarded = handoff.clarification_replaced
+            reason = (f"replaced:{handoff.clarification_replaced_reason}" if handoff.clarification_replaced
+                      else "agent_question")
             if self.guard.check("\n".join([q, *options]), "OUTPUT"):
-                q, options, guarded = DEFAULT_CLARIFICATION, [], True
+                q, options, guarded, reason = DEFAULT_CLARIFICATION, [], True, "guardrail"
             step("needs_clarification", f"source=support_agent guarded={guarded} options={len(options)}")
-            log.info("clarification", outcome="needs_clarification", source="support_agent", guarded=guarded,
-                     options=len(options), clarification_reply=False)
+            log.info("clarification", outcome="needs_clarification", source="support_agent", reason=reason,
+                     guarded=guarded, options=len(options), clarification_reply=False)
             body = q + ("\n\n### Closest records\n" + _sources_markdown(evidence) if evidence else "")
             return respond(AnswerStatus.NEEDS_CLARIFICATION, body, clarification_question=q,
                            clarification_options=options, confidence="none", sources=evidence)
@@ -275,6 +303,8 @@ class Orchestrator:
                 return self._not_found_after_reply(respond, step, evidence, "no_match citations=0",
                                                    grounding=report)
             step("needs_clarification", "source=no_match citations=0")
+            log.info("clarification", outcome="needs_clarification", source="no_match", reason="citations=0",
+                     guarded=False, options=0, clarification_reply=False)
             body += "\n\n### Closest records (not a match)\n" + _sources_markdown(evidence)
             return respond(AnswerStatus.NEEDS_CLARIFICATION, body, clarification_question=NO_MATCH_CLARIFICATION,
                            confidence="none", sources=evidence, grounding=report)
@@ -291,8 +321,8 @@ class Orchestrator:
                                evidence: list[SearchHit], reason: str, **kw: object) -> AgentAnswer:
         """The engineer already answered a clarification: report "not found" instead of asking again."""
         step("not_found_after_reply", reason)
-        log.info("clarification", outcome="not_found_after_reply", source=reason.split()[0], guarded=False,
-                 options=0, clarification_reply=True)
+        log.info("clarification", outcome="not_found_after_reply", source=reason.split()[0], reason=reason,
+                 guarded=False, options=0, clarification_reply=True)
         body = NOT_FOUND_AFTER_REPLY
         if evidence:
             body += "\n\n### Closest records (not a match)\n" + _sources_markdown(evidence)

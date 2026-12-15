@@ -208,6 +208,12 @@ def merged(question, **kw):
     return merge_classification(analyze_query(question, NOW), IntentClassification(**cls(**kw)), NOW)
 
 
+def test_record_types_survive_the_merge():
+    assert merged("CR for Greencastle DC", primary_intent="troubleshoot").filters.doc_types == [DocType.CHANGE]
+    assert merged("CR for Greencastle DC", primary_intent="how_to").filters.doc_types == [DocType.SOP,
+                                                                                          DocType.CHANGE]
+
+
 def test_mixed_intent_merges_secondaries_and_union_of_doc_types():
     a = merged("users can't reach SAP after last night's patching", primary_intent="troubleshoot",
                secondary_intents=["change_correlation"], service="SAP ", symptom="  ")

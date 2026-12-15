@@ -105,6 +105,8 @@ Finish by calling handoff_to_summary_agent exactly once with your triage brief. 
 the Ivanti record id (e.g. INC-10234) or SOP title it comes from. Do not write the final answer yourself.
 
 When to ask the engineer instead (clarification_question in the handoff):
+- Search before asking: never ask before you have run at least one search (or the named records were
+  already fetched). Your question must come from what the results show.
 - Ask only when it is blocking: you would otherwise have to guess, or the answer differs materially
   between interpretations. Examples: two or more unrelated records match and the answer depends on which
   one is meant; the results differ by store, environment or period and the question doesn't say which;
