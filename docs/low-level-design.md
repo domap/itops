@@ -1,8 +1,8 @@
 ---
 title: Agentic IT Ops Assistant - Low-Level Design
 project: itops
-version: 0.4 (draft)
-date: 2026-11-09
+version: 0.5 (draft)
+date: 2026-12-16
 status: draft
 related:
   - _bmad-output/planning-artifacts/prds/prd-itops-2026-10-30/prd.md
@@ -11,6 +11,7 @@ related:
   - _bmad-output/implementation-artifacts/spec-intent-gate-in-support-agent.md
   - _bmad-output/implementation-artifacts/spec-clarify-vague-literal-questions.md
   - _bmad-output/implementation-artifacts/spec-agent-driven-clarification.md
+  - _bmad-output/implementation-artifacts/spec-consistent-query-routing.md
   - _bmad-output/implementation-artifacts/spec-entra-sso-with-bypass.md
   - infra/opensearch/README.md
 ---
@@ -53,6 +54,7 @@ path, §4.7a for the search queries with worked examples, §10 for security, §1
 
 | Version | Date | Changes |
 |---|---|---|
+| 0.5 | 2026-12-16 | Consistent routing across ticket types and phrasings (AD-21 amended): record-type words are a search hint, never an intent; any question with a ticket ref routes `rules` (`refs`); a lone ticket number counts as a ref; the Support Agent must search before it may ask; a named ticket the lookup didn't find is reported plainly; every clarification stop logs its source and reason (§3, §4.2, §4.3, §4.5, §4.13, §5, §9, §12). Chunk size and ingestion pipelines now point to `docs/ingestion-low-level-design.md` (§1, §4.8) |
 | 0.4 | 2026-11-09 | Agent-driven clarification after searching, with clickable options and one clarification round then "not found" (§3, §4.1, §4.2, §4.5, §4.14); "At a glance" summary |
 | 0.3 | 2026-11-09 | "No match" clarification (§4.2); OpenSearch query catalogue with worked examples (§4.7a) |
 | 0.2 | 2026-11-08 | Earlier draft (intent gate AD-21, vague-question clarification, Entra sign-in) |
@@ -73,8 +75,8 @@ Answers are generated with Claude models on Amazon Bedrock. Engineers use the Re
 (`ui/`), signing in with Microsoft Entra ID, or the CLI.
 
 **Out of scope:**
-- Ingestion (connectors, chunking, embedding, indexing). It runs in a separate pipeline and meets
-  this service at the index contract (§7).
+- Ingestion (connectors, chunking, embedding, indexing). It runs in separate pipelines, one per doc type
+  (`docs/ingestion-low-level-design.md`), which meet this service at the index contract (§7).
 - Configuration items (CIs).
 - Document-level access control. All indexed content is visible to every engineer in v1. §14
   describes how to add both later.
@@ -146,7 +148,7 @@ sequenceDiagram
     A->>O: ask(question, user, request_id, clarification_reply)
     O->>O: validate, redact, Bedrock Guardrail (INPUT)
     O->>Q: analyze_query(question)
-    Q-->>O: QueryAnalysis(intent, record_ids, record_numbers, filters, expansions)
+    Q-->>O: QueryAnalysis(intent, record_ids, record_numbers, record_types, filters, expansions)
     alt regex says too vague (and not a clarification reply)
         O-->>A: status=needs_clarification (Support Agent not invoked)
     end
@@ -170,8 +172,12 @@ sequenceDiagram
             H-->>T: gated, recency-ranked, deduped hits
             T-->>S: search_result blocks
         end
+        opt asks to clarify before any search (nothing pre-fetched)
+            S->>S: handoff rejected once: "search first"
+        end
     end
     S-->>O: SupportHandoff (findings, likely cause, SOPs, gaps, clarification question/options, merged analysis)
+    O->>O: named tickets the lookup reported missing → "CHG-71862 isn't in the knowledge base."
     O->>O: select_evidence(EvidenceStore, all intents)
     alt Support Agent asked a clarifying question
         O->>O: re-select evidence pinning the candidates it named
@@ -230,7 +236,7 @@ records the final trace step, the latency and token usage, and logs one `answer`
 |---|---|---|
 | 1 | `validate_question` (empty / longer than `max_question_chars`); `redact`; guard `INPUT` | `blocked` |
 | 2 | `analyze_query` (regex); question too short to search (no refs, fewer than 2 words of 3+ letters). Skipped on a clarification reply (trace `clarification_reply`) | `needs_clarification` (Support Agent not invoked) |
-| 3 | `SupportAgent.run` → `SupportHandoff`. Early outcomes from its `understand` step: `out_of_scope` → `OUT_OF_SCOPE_MSG`; `needs_clarification` → the classifier's question, passed through the OUTPUT guard (falls back to `DEFAULT_CLARIFICATION`); ignored on a clarification reply. On `LLMError`: `_direct_search` with the **regex** analysis | `refused`, `insufficient_evidence` (out of scope, confidence `none`), `needs_clarification` |
+| 3 | `SupportAgent.run` → `SupportHandoff`. Early outcomes from its `understand` step: `out_of_scope` → `OUT_OF_SCOPE_MSG`; `needs_clarification` → the classifier's question, passed through the OUTPUT guard (falls back to `DEFAULT_CLARIFICATION`); ignored on a clarification reply. On `LLMError`: `_direct_search` with the **regex** analysis. Then, unless the request stopped early, the **not-found line** is computed (below) | `refused`, `insufficient_evidence` (out of scope, confidence `none`), `needs_clarification` |
 | 4 | `select_evidence` with `handoff.analysis` (primary + secondary intents). If the Support Agent asked a clarifying question → **agent clarification** (below). Otherwise, an empty result stops here | `needs_clarification` (confidence `none`), `insufficient_evidence` (confidence `none`) |
 | 4b | `_expand_records` (when `expand_full_records`): every chunk of each selected record, fitted to the dynamic token budget (§4.8). A failed chunk fetch falls back to the selected chunks with a warning | - |
 | 5-6 | `SummaryAgent.run` + `verify`, max 2 attempts | `refused`, or `insufficient_evidence` with a sources list (confidence `low`) |
@@ -277,11 +283,13 @@ still outrank a newer, weaker one. Incidents age from `created_at`, other types 
 - The Orchestrator records `analyze_query`, `delegate`, `out_of_scope` / `needs_clarification`
   (`source=llm guarded=<bool>`; `source=support_agent guarded=<bool> options=<n>` when the Support
   Agent asked after searching; or `source=no_match citations=0` after a search that matched
-  nothing), `clarification_reply`, `not_found_after_reply`, `select_evidence`, `verify_grounding` and
-  `respond`.
+  nothing), `clarification_reply`, `not_found_after_reply`, `refs_not_found` (the not-found line),
+  `select_evidence`, `verify_grounding` and `respond`.
 - The Support Agent records `route_intent` (`route=<rules|llm> reason=<why>`) and
   `classify_intent` (`source=llm primary=… secondary=[…]` or `fallback=rules`, error) under skill
-  `query-understanding`, then each tool call with its skill.
+  `query-understanding`, then each tool call with its skill. A clarification rejected because no
+  search ran yet is a `handoff_to_summary_agent` step with `rejected: clarification before any
+  search` (error).
 - The Summary Agent records `write_answer`.
 
 Early outcomes are answered after the `support_agent` timer closes, so `latency_ms` always
@@ -293,7 +301,7 @@ includes `support_agent` (which also covers the classifier call).
 |---|---|---|
 | Step 2, before any model call | Regex: too short to search (no refs, fewer than 2 words of 3+ letters) | `DEFAULT_CLARIFICATION` |
 | Step 3, Support Agent `understand` | Intent classifier: no specific service, application, host, error or ticket | The classifier's question (OUTPUT-guarded) |
-| Step 4, after searching (**agent clarification**) | The Support Agent can't answer without guessing: several unrelated candidates, a missing detail that changes the answer (store, environment, period), or nothing relevant | The agent's question (≤ 400 characters) and up to 4 concrete options (≤ 80 characters) |
+| Step 4, after searching (**agent clarification**) | The Support Agent can't answer without guessing: several unrelated candidates, a missing detail that changes the answer (store, environment, period), or nothing relevant. Only after a search ran or a named ticket was pre-fetched: an earlier ask is rejected once (§4.5) | The agent's question (≤ 400 characters) and up to 4 concrete options (≤ 80 characters) |
 | Step 7, backstop (**no match**) | The answer cites nothing and the evidence was judged insufficient | `NO_MATCH_CLARIFICATION` |
 
 Agent clarification details:
@@ -302,6 +310,24 @@ Agent clarification details:
 - Question and options pass the OUTPUT guard together. On failure, or when the question names a
   record the tools never returned, `DEFAULT_CLARIFICATION` is used with no options.
 - The Summary Agent is not called. A structured `clarification` log event records the outcome.
+
+Every clarification stop logs one `clarification` event (§4.13) with `source` and `reason`:
+
+| `source` | `reason` |
+|---|---|
+| `regex` | `too_short` |
+| `llm` | `classifier`; the Support Agent's `clarification_route` event carries the gate reason (`no-subject`, `no-pattern`, `cue:…`, `time:…`, `multi-pattern`) |
+| `support_agent` | `agent_question`, `replaced:unknown_ids`, `replaced:too_long` or `guardrail` |
+| `no_match` | `citations=0` |
+| (reply) `support_agent_asked_again` / `no_match` | outcome `not_found_after_reply`, with the reason |
+
+**Not-found line.** When `get_ticket_by_id` looks up a named ticket and the index has no such
+record, it adds the note `Not found in the index: CHG-71862` (bare numbers as `#1710304`). The
+Orchestrator turns the notes for the question's own refs into one line, "CHG-71862 isn't in the
+knowledge base." ("Ticket 1710304 …" for a bare number; "A and B aren't …" for several), and puts it
+first in the answer for every status except `blocked` and `refused`. Only that note counts: a
+lookup that failed (backend error) proves nothing, and the `_direct_search` fallback writes no note,
+so neither produces the line. Trace step `refs_not_found`.
 
 **One clarification round.** The engineer's reply is a new ask (original question + detail or
 chosen option) with `clarification_reply: true`. A reply is never answered with
@@ -327,25 +353,50 @@ path.
 | `problem #512`, `PRB512`, `problem 5120` | id `PRB-512`, `PRB-5120` |
 | `change 3301`, `change request 3301`, `CHG-3301`, `CR 3301`, `RFC 3301` | id `CHG-3301` |
 | `#10234`, `ticket 10234` | number `10234` (type unknown) |
-| `change 30 settings`, `error 502`, `port 8080` | nothing |
+| `1710304`, `summarise 1710304`, `what's 1710304`, `check 1710304` (lone number, `lone_numbers`) | number `1710304` (type unknown) |
+| `change 30 settings`, `error 502`, `port 8080`, `PO 4502229286 stuck`, `store 12345 is down` | nothing |
 
 Rules:
 - Short prefixes (INC, PRB, CHG, CR, RFC) need 3 or more digits.
 - Written-out words need an explicit marker (`#`, `number`, `no.`) or 4 or more digits.
 - Leading zeros are dropped, and a number already captured as a typed id is not repeated as a
   bare number.
+- **Lone number** (`query_analyzer.lone_numbers`, used by `analyze_query` only when `extract_refs`
+  finds nothing): a 5-9 digit number counts as a bare ticket number when every other word of 3 or
+  more letters is a lookup word (`LOOKUP_WORDS`: summarise, show, get, details, what, status, tell,
+  check, find, look, lookup, …) and no other digits appear. A number inside a sentence is never a
+  ticket, so store numbers, PO numbers and error codes are not misread. `extract_refs` itself is
+  unchanged, so tool arguments and the verifier keep the stricter rule.
 
 **Intent** (first matching rule wins; a question with a ticket reference that would otherwise be
 `troubleshoot` or `general` becomes `lookup`):
 
 | Intent | Example triggers | Suggested doc types |
 |---|---|---|
-| `change_correlation` | what changed, recent changes, deployment, CR, rollback | change |
-| `root_cause` | root cause, RCA, why did, known error | problem, incident |
+| `change_correlation` | what changed, recent changes, deployment, changes on/to/for, maintenance window, rollback | change |
+| `root_cause` | root cause, RCA, why did, known error, underlying cause | problem, incident |
 | `how_to` | how do I, steps to, procedure, SOP, runbook, restart, failover | sop |
 | `status` | status, state of, still open | incident, problem, change |
 | `troubleshoot` | error(s), failing, down, outage, slow, timeout, 4xx/5xx, unreachable | (all) |
 | `lookup` / `general` | ticket reference only / nothing matched | (all) |
+
+**Record types are a hint, never an intent** (`RECORD_TYPE_PATTERNS` → `QueryAnalysis.record_types`).
+Ticket-type words say *which kind of record* the engineer means, not *what they want to know*, so
+"what happened in CR 71862" and "what happened in incident 1710304" get the same intent and route.
+Before 0.5, "CR", "CHG" and "change request" were `change_correlation` words and "problem record" a
+`root_cause` word, while "incident" was neither, so the same question routed differently by ticket type.
+
+| Record type | Words |
+|---|---|
+| incident | incident(s), INC(s) |
+| problem | problem record(s) / ticket(s), PRB(s), "problem" only before a ticket number (`problem 5120`, `problem #512`) |
+| change | change request(s), CR(s), CHG(s), RFC(s), "change" only before a ticket number (`change 71862`) |
+
+Plain "problem" and "change" are too common to count ("I have a problem with SAP", "change the
+password"). The record types join the doc-type filter (`doc_types_for_intents(intents, record_types)`):
+they fill an unrestricted filter ("any CRs for Greencastle DC" → change) and extend a restricted one
+("runbook for the CR process" → SOP and change). The filter reaches the Support Agent as the
+`suggested_doc_types` hint and is a hard filter only on the `_direct_search` fallback.
 
 **Other signals:**
 - **Priority:** `P1`..`P5` or `priority 3` gives `["1".."5"]`.
@@ -369,14 +420,32 @@ whether the regex analysis is enough (`rules`) or the question goes to the inten
 | 1 | Ticket refs present and nothing else but lookup words (`summarise`, `show`, `status`, `compare`, `and`, …). Ref text is removed by its full match span (`ivanti.ref_spans`), so "incident 10234" and "ticket #3301" count as refs | rules | `refs-lookup` |
 | 2 | A cue word, whole word, case-insensitive: `after`, `since`, `again`, `keep(s)`, `recur*`, `why`, `patch*`, `upgrad*`, `releas*`, `maintenance`, `changed`, `caused` (plain "change" is not a cue). `since` is always reported as `cue:since`; otherwise the first cue in text order | llm | `cue:<word>` |
 | 3 | A time phrase the regex leaves unparsed (`this morning`, `last night`, `overnight`, `weekend`, `midnight`, `noon`, weekday names, `3pm` / `3 p.m.`, `10:30`, `<n> minutes/hours/days/weeks ago`) while `filters.updated_after` is still empty | llm | `time:<phrase>` |
-| 4 | No subject: no ticket ref, and nothing specific left after dropping intent-pattern words and `GENERIC_WORDS` (it, app, system, server, website, issue, error, not, working, users, today, …). Apostrophes are stripped first ("didn't" → "didnt"); `[REDACTED_*]` placeholders don't count; a 4xx/5xx code does | llm | `no-subject` |
-| 5 | No `INTENT_PATTERNS` match | llm | `no-pattern` |
-| 6 | Two or more pattern matches | llm | `multi-pattern` |
-| 7 | Exactly one pattern match | rules | `single-pattern:<intent>` |
+| 4 | Ticket refs present, whatever the other words and the ticket type. The named records are pre-fetched first | rules | `refs` |
+| 5 | No subject: nothing specific left after dropping intent-pattern words, record-type words and `GENERIC_WORDS` (it, app, system, server, website, issue, error, not, working, users, today, …). Apostrophes are stripped first ("didn't" → "didnt"); `[REDACTED_*]` placeholders don't count; a 4xx/5xx code does | llm | `no-subject` |
+| 6 | No `INTENT_PATTERNS` match | llm | `no-pattern` |
+| 7 | Two or more pattern matches | llm | `multi-pattern` |
+| 8 | Exactly one pattern match | rules | `single-pattern:<intent>` |
+
+On the `refs` route the regex intent is kept: refs plus a `troubleshoot` or `general` pattern give
+`lookup`, while "how do I close CR 71862" stays `how_to`, so its SOP filter survives.
 
 Examples: "how do I restart the kafka consumer" → rules (`single-pattern:how_to`); "users can't
 reach SAP after last night's patching" → llm (`cue:after`); "app is down" → llm (`no-subject`);
-"SAP is down" → rules. Over-routing harmless literal questions to the classifier ("how do I patch
+"SAP is down" → rules.
+
+Same question, any ticket type (the paraphrase test in `tests/test_intent_route.py` checks 6
+phrasings × CR / change request / incident / INC / problem / PRB):
+
+| Question | Route |
+|---|---|
+| `CR 71862`, `INC-1710304`, `1710304`, `summarise incident 1710304` | rules / `refs-lookup` |
+| `what happened in CR 71862`, `what happened in incident 1710304`, `give me incident 1710304` | rules / `refs` |
+| `INC-10234 is back again`, `why did incident 1710304 happen` | llm / `cue:…` (the classifier helps) |
+| `CR for Greencastle DC`, `incident for Greencastle DC` | llm / `no-pattern` (same for both) |
+| `show the incident` | llm / `no-pattern`; no ticket and no service, so the classifier asks which incident |
+
+Questions without a ticket number keep the AD-21 shortcut: one regex pattern plus a named subject
+stays on the rules route with no classifier call (confirmed 2026-12-15). Over-routing harmless literal questions to the classifier ("how do I patch
 the jenkins agents") is accepted. Literal-looking off-topic questions ("how do I bake sourdough
 bread") take the rules route and skip out-of-scope detection, which is also accepted.
 `GENERIC_WORDS` is a maintained list: extend it when traces show vague questions taking the rules
@@ -391,8 +460,8 @@ route.
   model's intents become secondaries. A model `general` never overrides a specific regex intent.
   Otherwise the model's primary wins, and a different regex intent (not `general`) is appended as
   a secondary. Secondaries are deduped and exclude the primary and `general`.
-- **Filters:** `doc_types` = the union over all intents; any intent with no restriction means no
-  restriction.
+- **Filters:** `doc_types` = the union over all intents, plus the named record types. An intent
+  with no restriction drops the intent restriction, leaving only the record types (if any).
 - **Clarification:** `(regex OR model) AND no refs`. The model's question is stripped and
   truncated to 300 characters.
 - **Also set:** `service`, `symptom`, `suggested_skills`, `in_scope`, `rules_intent` (the regex
@@ -438,7 +507,9 @@ specifics: which service, the exact error, when it started, or a ticket number.
 2. Otherwise record `route_intent`. On the `rules` route, return the regex analysis.
 3. On the `llm` route, call `IntentClassifier.classify`. On `None` (any failure), record
    `classify_intent fallback=rules` and return the regex analysis. Otherwise merge and record
-   `classify_intent source=llm …`.
+   `classify_intent source=llm …`. When the merged analysis needs clarification, log
+   `clarification_route` with the gate's route and reason, so a classifier stop can be explained
+   from the log.
 
 **Algorithm (`run`):**
 1. **Understand** (above).
@@ -470,6 +541,12 @@ specifics: which service, the exact error, when it started, or a ticket number.
       All `tool_result` blocks go back in **one** user message, so Claude keeps making
       parallel calls.
    6. A `handoff_to_summary_agent` call is accepted through `_accept_handoff` and ends the loop.
+      **Search before asking:** if the handoff carries a `clarification_question` while no work tool
+      has run (in this turn or earlier) and nothing was pre-fetched, it is rejected **once**: the
+      handoff gets an `is_error` tool result ("Not handed off: search first …"), the step is traced
+      as `rejected: clarification before any search`, `clarification_rejected` is logged, and the
+      loop continues. A second early ask is accepted, so the loop cannot spin. The persona prompt
+      says the same ("never ask before you have run at least one search").
 6. Return a `SupportHandoff` with `analysis` set. If Claude never handed off, the brief is the
    free text.
 
@@ -494,7 +571,8 @@ nothing relevant found). Otherwise it answers and lists the gaps. `_accept_hando
 question with the same unknown-id rule as findings: a question naming an unretrieved id, or longer
 than 400 characters (an answer in disguise would bypass grounding), is replaced
 by `DEFAULT_CLARIFICATION` (`clarification_replaced`, traced as `guarded=True`) and its options are
-dropped. Options are stripped, de-duplicated, dropped if empty, longer than 80 characters (exactly
+dropped. The replacement is logged as `clarification_replaced` with `reason` `unknown_ids` (and the
+ids) or `too_long`, and kept on the handoff as `clarification_replaced_reason`. Options are stripped, de-duplicated, dropped if empty, longer than 80 characters (exactly
 80 is kept) or naming an unretrieved id, then trimmed to 4. The prompt asks for options that are
 concrete answers the engineer can send as-is (a record id with a short title, a named service, an
 environment, a period), never placeholders such as "a ticket number"; `[]` when free text is needed. The handoff trace step shows `clarify=yes|no`. Each
@@ -982,8 +1060,8 @@ Each pass respects the per-document cap and the token budget, estimated as
 `context_token_ceiling`; the real budget is applied per record below.
 
 **Whole-record expansion (`assemble_records`).** Ingestion splits a long record (an incident with
-large notes or attachments) into chunks of up to 15,000 tokens that share a `parent_id`. A chunk that
-matched is never sent alone:
+large notes or attachments) into chunks of at most 600 tokens that share a `parent_id`
+(`docs/ingestion-low-level-design.md` §6). A chunk that matched is never sent alone:
 1. `HybridSearcher.get_chunks(parent_ids)` fetches every chunk of each selected record in one query
    (`terms parent_id`, sorted by `parent_id`, `chunk_index`; at most `max_chunks_per_record` per record).
 2. Selected chunks of the same record merge into **one source** (one `search_result` block, one text
@@ -1105,6 +1183,11 @@ passed, reasons)`.
   - `answer` (status, confidence, latency per stage, usage, sources, steps)
   - `feedback` (rating, comment)
   - `intent_classifier_fallback` (reason)
+  - `clarification` (outcome, `source` regex / llm / support_agent / no_match, `reason`, guarded,
+    options, clarification_reply), one per clarification stop (§4.2)
+  - `clarification_route` (route, gate reason) when the classifier asks;
+    `clarification_rejected` (reason `no_search`, iteration); `clarification_replaced` (reason
+    `unknown_ids` / `too_long`, ids, question_chars)
   - `auth_disabled` (startup, local bypass), `auth_token_rejected` (reason), `auth_forbidden`
     (user_id, reason: client / scope / role), `auth_signing_key_unavailable`
   - `rerank_failed`, `guardrail_unavailable`, `llm_*`
@@ -1184,10 +1267,10 @@ asks "original question + blank line + option" **straight away** as a reply (`Cl
 | `KnowledgeDocument` | Mirrors the index (§7) |
 | `SearchFilters` | `doc_types`, `source_systems`, `statuses`, `priorities`, `known_error`, `updated_after`, `updated_before`; `relaxed()` keeps only the doc and source scope |
 | `SearchHit` | `doc`, `score`, `relevance`, `vector_score`, `lexical_rank`, `vector_rank`, `matched_by[]`, `stale`; `citation_title`, `citation_source` |
-| `QueryAnalysis` | `intent`, `record_ids`, `record_numbers`, `filters`, `expansions`, `needs_clarification`, `clarification_question`; from the classifier merge: `secondary_intents`, `rules_intent`, `intent_source` (`rules`\|`llm`), `service`, `symptom`, `suggested_skills`, `in_scope` |
+| `QueryAnalysis` | `intent`, `record_ids`, `record_numbers` (bare numbers, stored without `#`), `record_types` (named record types, a search hint), `filters`, `expansions`, `needs_clarification`, `clarification_question`; from the classifier merge: `secondary_intents`, `rules_intent`, `intent_source` (`rules`\|`llm`), `service`, `symptom`, `suggested_skills`, `in_scope` |
 | `IntentClassification` | Classifier output (§4.5a) |
 | `IntentRoute` (`query_analyzer`) | `route` (`rules`\|`llm`), `reason` |
-| `SupportHandoff` (`support_agent`) | Brief fields (incl. `clarification_question`, `clarification_options`), `clarification_replaced`, `free_text`, `dropped_findings`, `iterations`, `stopped_reason` (incl. `out_of_scope`, `needs_clarification`), `analysis` |
+| `SupportHandoff` (`support_agent`) | Brief fields (incl. `clarification_question`, `clarification_options`), `clarification_replaced`, `clarification_replaced_reason` (`unknown_ids` / `too_long`), `free_text`, `dropped_findings`, `iterations`, `stopped_reason` (incl. `out_of_scope`, `needs_clarification`), `analysis` |
 | `UserContext` | `user_id` (Entra `oid`, or `dev` with the local bypass), `roles` |
 | `Citation` | `index`, `title`, `source`, `cited_text`, `doc_type`, `record_id`, `updated_at` |
 | `GroundingReport` | `citation_coverage`, `uncited_sentences`, `unknown_record_ids`, `passed`, `reasons` |
@@ -1296,6 +1379,8 @@ The UI's settings are not env vars; they come from `/config.json` (§4.14).
 | Auth misconfigured (bypass outside `local`, missing or placeholder ids) | Startup | Refuse to start | - |
 | Vague question (too short) | Query Analyzer | Stop before the Support Agent | `needs_clarification` |
 | Vague question (classifier) | Support Agent `understand` | Early outcome, no Opus call | `needs_clarification` with the model's question (guarded) |
+| Support Agent asks before any search (nothing pre-fetched) | Support Agent loop | Handoff rejected once with "search first"; the agent searches, then may ask | Normal flow |
+| Named ticket not in the index | `get_ticket_by_id` note → Orchestrator | Answer starts with "CHG-71862 isn't in the knowledge base." (not when the lookup itself failed) | Any status except `blocked` / `refused` |
 | Ambiguous match or missing key detail after searching | Support Agent handoff | Ask instead of summarising (no Summary Agent call) | `needs_clarification` with the agent's question, options and candidate sources |
 | Clarification reply still ambiguous or unmatched | Orchestrator | Never ask twice | `insufficient_evidence`, `NOT_FOUND_AFTER_REPLY`, confidence `none`, sources kept |
 | Out of scope (classifier and regex agree) | Support Agent `understand` | Early outcome, no Opus call | `insufficient_evidence`, `OUT_OF_SCOPE_MSG`, confidence `none` |
@@ -1359,12 +1444,12 @@ across requests and rounds. Check `usage.cache_read_input_tokens`.
 | `tests/test_personas.py` | Skills → tools mapping, stable prompts, handoff schema (clarification fields required) |
 | `tests/test_orchestrator.py` | End to end with scripted Claude: happy path, parallel tool results in one message, brief passed on, trace, handoff filtering, missing handoff, hallucination → retry → degrade, retry recovery, no evidence, clarification (pre-search, agent-driven with options and pinned candidates, one round then "not found" on `clarification_reply`), LLM outage fallback, refusal, iteration cap, PII redaction, API endpoints |
 | `tests/test_intent_classifier.py` | Classifier request shape, failure fallbacks, merge precedence, multi-intent evidence diversity, dedicated client wiring, out-of-scope and clarification paths |
-| `tests/test_intent_route.py` | `route_intent` for every rule and reason (incl. `no-subject`, contractions, codes, placeholders), all eval routes, understand trace order, early outcomes, byte-identical rules path |
+| `tests/test_intent_route.py` | `route_intent` for every rule and reason (incl. `refs`, `no-subject`, contractions, codes, placeholders), all eval routes, understand trace order, early outcomes, byte-identical rules path; same route for 6 phrasings × 6 ticket spellings (CR, change request, incident, INC, problem, PRB); lone numbers; record types; search before asking (rejected once, only once, accepted after a search or with a pre-fetched ticket); the not-found line (missing id, bare number, plural, found ticket, refused answer, failed lookup); `clarification` log source and reason for every stop |
 | `tests/test_auth.py` | Every token check (signature, alg, aud, iss, tid, ver, oid, exp/nbf, azp, scp, roles), unknown-kid refetch, 503 on key-endpoint outage, bypass and config guards, request ids, `/healthz` and `/docs` gating, `itops-api` bind host |
 | `tests/test_index_contract.py` | Mapping and model parity, embedding dimension |
 | `ui/src/*.test.ts` (vitest) | `api.ts` (sign-in off sends no token; 401 retry/redirect-once/failed; 403 no-access with reason; feedback auth), `config.ts` validation, `auth/msal.ts` (loop guard, AADSTS50105, interaction redirects), `askRequest.ts` (reply state: when an ask is a clarification reply), `AnswerCard` (clarification options and buttons) |
 
-The 216 Python tests (and 38 UI tests) run offline with in-memory fakes (`tests/fakes.py`): a fake OpenSearch with
+The 271 Python tests (and 38 UI tests) run offline with in-memory fakes (`tests/fakes.py`): a fake OpenSearch with
 filters, BM25-like and k-NN scoring, a hashed-bag-of-words embedder, and a scripted LLM
 (`intent` script for classifier calls). Test tokens are signed with a locally generated RSA key
 against a fake JWKS. Commands: `uv run pytest`, `uv run ruff check src tests eval`,
@@ -1381,11 +1466,13 @@ real stack and reports:
 Use it to tune the relevance gates, `TOP_K` and effort before go-live and after any model or
 index change.
 
-**Intent eval:** `eval/run_intent_eval.py` runs `eval/intent_set.yaml` (19 cases) through the gate
+**Intent eval:** `eval/run_intent_eval.py` runs `eval/intent_set.yaml` (22 cases, incl.
+`cr-what-happened`, `incident-what-happened` and `lone-ticket-number`) through the gate
 and, on the llm route, the real classifier. No index is needed. It reports route checks,
 primary-intent accuracy, clarification and scope checks, and how many LLM calls the gate skipped.
 Last live run (2026-11-08, with Sonnet 4.6 as a local stand-in): routes 19/19, primary intent
-19/19, 7 of 19 calls skipped.
+19/19, 7 of 19 calls skipped. Run of 2026-12-15: routes 22/22; one live intent check
+(`vpn-runbook`, a multi-pattern question) varies between runs.
 
 ## 13. Deployment
 
@@ -1414,7 +1501,7 @@ Last live run (2026-11-08, with Sonnet 4.6 as a local stand-in): routes 19/19, p
 ## 15. Open items
 
 1. Confirm the Ivanti status names in your tenant and update `retrieval/ivanti.py` if they differ.
-2. Confirm that the ingestion pipeline exports Ivanti relationships into `related_ids` and
+2. Confirm that the incident, problem and change ingestion pipelines export Ivanti relationships into `related_ids` and
    writes canonical `record_id` values.
 3. Confirm the Bedrock region and model access (Opus 5.5, Opus 4.8 fallback, Titan V2, Rerank).
 4. Managed OpenSearch domain or Serverless (`es` vs `aoss`), and whether the hybrid pipeline is
@@ -1436,3 +1523,9 @@ Last live run (2026-11-08, with Sonnet 4.6 as a local stand-in): routes 19/19, p
     applying the priority as a filter only.
 14. A Support Agent that ends with a free-text question instead of the handoff is not turned into
     a clarification (deferred-work.md).
+15. "RFC 7231" (a protocol spec number) is read as change request CHG-7231 by the ref parser
+    (deferred-work.md).
+16. Record-type words narrow `doc_types` ("similar incidents to X" → incidents only). Check on real
+    questions that the hint doesn't cost recall on the `_direct_search` fallback.
+17. A paraphrase eval set (the same question in many wordings, with and without a ticket number)
+    and a UI "what I understood" chip (intent, record type, ids, service) are not built yet.
